@@ -1,0 +1,68 @@
+"""三个缺陷的回归测试（2026-11 修复）：
+
+1. 复活运单后状态必须重置为 created（否则被旧终态卡死）
+2. ingest 能复活已软删的同号运单（与 POST 行为一致）
+3. v_fleet_current 用本地时间判定生效日（否则 UTC+8 每天 0-8 点差一天）
+"""
+
+import sqlite3
+
+from app import db
+
+
+def _payload(**overrides):
+    base = {
+        "waybillNo": "YD-FIX-01",
+        "lineName": "地铁6号线",
+        "station": "松岗",
+        "month": "2026-11",
+        "category": "电子产品",
+        "weightTon": 1.0,
+        "pieceCount": 1,
+        "distanceKm": 1.0,
+        "durationMin": 1,
+        "hour": 9,
+    }
+    base.update(overrides)
+    return base
+
+
+def test_revive_resets_status_to_created(client):
+    client.post("/api/waybills", json=_payload())
+    assert client.post("/api/waybills/YD-FIX-01/transition", json={"to": "allocated"}).status_code == 200
+    client.delete("/api/waybills/YD-FIX-01")
+
+    # 同号重建 = 新的一单，必须回到 created
+    client.post("/api/waybills", json=_payload(weightTon=2.0))
+    body = client.get("/api/waybills/YD-FIX-01/transitions").json()
+    assert body["status"] == "created"
+
+
+def test_ingest_revives_soft_deleted_waybill(client):
+    client.post("/api/waybills", json=_payload(waybillNo="YD-FIX-02"))
+    client.delete("/api/waybills/YD-FIX-02")
+    assert client.get("/api/waybills/YD-FIX-02").status_code == 404
+
+    resp = client.post(
+        "/api/ingest/dataset",
+        json={
+            "dataset": "waybills",
+            "businessDate": "2026-11-30",
+            "source": "wms",
+            "rows": [_payload(waybillNo="YD-FIX-02", weightTon=3.3)],
+        },
+    )
+    assert resp.status_code == 201
+    assert resp.json()["inserted"] == 1 and resp.json()["skipped"] == 0
+
+    revived = client.get("/api/waybills/YD-FIX-02").json()
+    assert revived["weightTon"] == 3.3
+    assert client.get("/api/waybills/YD-FIX-02/transitions").json()["status"] == "created"
+
+
+def test_fleet_view_uses_local_time():
+    with db.get_conn() as conn:
+        sql = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='view' AND name='v_fleet_current'"
+        ).fetchone()["sql"]
+    assert "localtime" in sql, "快照生效判定必须用本地日期，避免 UTC 差一天"

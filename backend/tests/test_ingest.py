@@ -20,7 +20,9 @@ def test_ingest_waybills_append_only(client):
     assert body["inserted"] == 2 and body["skipped"] == 0
 
     # 原始层已留存
-    raw = client.get("/api/ingest/1").json()
+    # 不硬编码 id：库里可能已有其它用例的 ingest 记录，取最近一条（即本次批次）
+    ingest_id = client.get("/api/ingest").json()[0]["id"]
+    raw = client.get(f"/api/ingest/{ingest_id}").json()
     assert raw["dataset"] == "waybills" and raw["rowCount"] == 2
     assert raw["rows"][0]["waybillNo"] == "YD-INGEST-01"
 

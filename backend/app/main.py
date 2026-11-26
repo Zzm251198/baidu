@@ -248,7 +248,7 @@ def create_waybill(payload: WaybillCreate) -> WaybillOut:
             # 已软删的运单号复用：覆盖字段并复活（不新增行，避免 UNIQUE 冲突）
             conn.execute(
                 """UPDATE waybills SET line_name=?, station=?, month=?, category=?, weight_ton=?,
-                       piece_count=?, distance_km=?, duration_min=?, hour=?, deleted_at=NULL
+                       piece_count=?, distance_km=?, duration_min=?, hour=?, deleted_at=NULL, status='created'
                    WHERE waybill_no=?""",
                 (payload.lineName, payload.station, payload.month, payload.category, payload.weightTon,
                  payload.pieceCount, payload.distanceKm, payload.durationMin, payload.hour, payload.waybillNo),
@@ -481,9 +481,25 @@ def ingest_dataset(payload: IngestRequest) -> IngestOut:
                 if missing:
                     skipped += 1
                     continue
-                dup = conn.execute("SELECT 1 FROM waybills WHERE waybill_no = ?", (r["waybillNo"],)).fetchone()
-                if dup:
+                dup = conn.execute(
+                    "SELECT deleted_at FROM waybills WHERE waybill_no = ?", (r["waybillNo"],)
+                ).fetchone()
+                if dup and dup["deleted_at"] is None:
                     skipped += 1
+                    continue
+                if dup:
+                    # 已软删的同号运单：复活（重置状态），计为 inserted
+                    conn.execute(
+                        """UPDATE waybills SET line_name=?, station=?, month=?, category=?, weight_ton=?,
+                               piece_count=?, distance_km=?, duration_min=?, hour=?,
+                               deleted_at=NULL, status='created', business_date=?, ingested_at=?
+                           WHERE waybill_no=?""",
+                        (r["lineName"], r["station"], r["month"], r["category"], float(r["weightTon"]),
+                         int(r.get("pieceCount") or 0), float(r.get("distanceKm") or 0),
+                         int(r.get("durationMin") or 0), int(r.get("hour") or 0),
+                         payload.businessDate, received_at, r["waybillNo"]),
+                    )
+                    inserted += 1
                     continue
                 try:
                     _assert_line_station(conn, r["lineName"], r["station"])

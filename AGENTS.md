@@ -23,7 +23,7 @@
 - 软删除：`waybills.deleted_at`（列表/详情/健康计数/告警聚合都带 `deleted_at IS NULL`；运单号可复用=复活该行）。删除仍写 `waybill_history`
 - 历史留存：`waybill_history`（create/update/delete 全量快照，删除后仍可查 `GET /api/waybills/{no}/history`）；`simulation_runs_archive`（`DELETE /api/simulations` 先归档再删，`GET /api/simulations/archive` 可查）。表由 `db._ensure_history_tables` 幂等创建
 - 数据完整性：`waybills.line_name → lines(name)`、`waybills.station → station(name)` 外键 + CHECK（weight>0、hour 0-23）；`station` 主数据 351 站/67 换乘站由线网生成。写接口（POST/PATCH/ingest）先校验并返回 422；ingest 对非法行计 skipped 并在 note 说明。迁移在 `db._migrate`（幂等，SQLite 不支持 ADD CONSTRAINT 故重建表）
-- 后端测试：`cd backend; .venv\Scripts\python.exe -m pytest`（84 例，含前后端口径对拍、入库校验、历史留存、软删除、状态机、方言抽象）；CI 见 `.github/workflows/ci.yml`
+- 后端测试：`cd backend; .venv\Scripts\python.exe -m pytest`（87 例，含前后端口径对拍、入库校验、历史留存、软删除、状态机、方言抽象、缺陷回归）；CI 见 `.github/workflows/ci.yml`
 - E2E：`npm run test:e2e`（Playwright 22 例，用系统 Chrome `channel: 'chrome'`，未开 3000 时由 webServer 自动拉起）；CI 也有 e2e job（用下载的 Chromium + `--with-deps`）
 - 离线兜底：仿真页线路/站点下拉优先用**数据源线网**（`lineInfos`），地图 SDK 不可用时仍可用（无 AK / 离线 / `file://` / CI）。`e2e/offlineFallback.spec.ts` 用 route 拦截百度验证这条
 - 离线兜底（第二层）：「智能推荐」是异步回调（百度查路），无 AK/离线时回调永远不来 → 8 秒看门狗回退本地均衡策略并 toast（`App.tsx` 的 `smartFallbackTimer`）。以前表现为"点开始仿真没反应"，CI E2E 曾因此红
