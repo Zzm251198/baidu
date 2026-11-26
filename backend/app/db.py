@@ -350,6 +350,34 @@ def _migrate(conn) -> None:
     # 3. 站点主数据 + waybills 外键（2026-11：从"自由文本"升级为可校验引用）
     _ensure_station_master(conn)
     _ensure_waybills_fk(conn)
+    _ensure_history_tables(conn)
+
+
+def _ensure_history_tables(conn) -> None:
+    """历史留存（append-only）：
+    - waybill_history：运单的增/改/删全量快照（删除后仍可追溯）
+    - simulation_runs_archive：被清理的仿真审计记录（先归档再删，不丢历史）
+    """
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS waybill_history (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            waybill_no  TEXT NOT NULL,
+            action      TEXT NOT NULL CHECK (action IN ('create','update','delete')),
+            before_json TEXT,
+            after_json  TEXT,
+            changed_at  TEXT NOT NULL,
+            source      TEXT
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_wb_history ON waybill_history(waybill_no, id)")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS simulation_runs_archive (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id      INTEGER NOT NULL,
+            archived_at TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        )"""
+    )
 
 
 def _ensure_station_master(conn) -> None:

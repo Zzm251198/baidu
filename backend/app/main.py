@@ -221,6 +221,22 @@ def _assert_line_station(conn, line_name: str, station: str) -> None:
         raise HTTPException(status_code=422, detail=f"站点「{station}」不属于线路「{line_name}」")
 
 
+def _record_waybill_history(conn, waybill_no: str, action: str, before, after) -> None:
+    """运单历史（append-only）：增/改/删都留全量快照，删除后仍可追溯。"""
+    conn.execute(
+        """INSERT INTO waybill_history (waybill_no, action, before_json, after_json, changed_at, source)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (
+            waybill_no,
+            action,
+            json.dumps(dict(before), ensure_ascii=False) if before is not None else None,
+            json.dumps(dict(after), ensure_ascii=False) if after is not None else None,
+            datetime.now().isoformat(timespec="seconds"),
+            "api",
+        ),
+    )
+
+
 @app.post("/api/waybills", response_model=WaybillOut, status_code=201)
 def create_waybill(payload: WaybillCreate) -> WaybillOut:
     with get_conn() as conn:
@@ -248,6 +264,7 @@ def create_waybill(payload: WaybillCreate) -> WaybillOut:
             ),
         )
         row = conn.execute("SELECT * FROM waybills WHERE waybill_no = ?", (payload.waybillNo,)).fetchone()
+        _record_waybill_history(conn, payload.waybillNo, "create", None, row)
     return _row_to_waybill(row)
 
 
@@ -271,6 +288,7 @@ def update_waybill(waybill_no: str, payload: WaybillUpdate) -> WaybillOut:
     values = list(fields.values())
 
     with get_conn() as conn:
+        before = conn.execute("SELECT * FROM waybills WHERE waybill_no = ?", (waybill_no,)).fetchone()
         if "station" in fields:
             # 只改站时也要保证站点存在于主数据（线路归属由现有行的 line_name 决定）
             current = conn.execute("SELECT line_name FROM waybills WHERE waybill_no = ?", (waybill_no,)).fetchone()
@@ -283,15 +301,39 @@ def update_waybill(waybill_no: str, payload: WaybillUpdate) -> WaybillOut:
         if cursor.rowcount == 0:
             raise HTTPException(status_code=404, detail="运单不存在")
         row = conn.execute("SELECT * FROM waybills WHERE waybill_no = ?", (waybill_no,)).fetchone()
+        _record_waybill_history(conn, waybill_no, "update", before, row)
     return _row_to_waybill(row)
 
 
 @app.delete("/api/waybills/{waybill_no}", status_code=204)
 def delete_waybill(waybill_no: str) -> None:
     with get_conn() as conn:
+        before = conn.execute("SELECT * FROM waybills WHERE waybill_no = ?", (waybill_no,)).fetchone()
         cursor = conn.execute("DELETE FROM waybills WHERE waybill_no = ?", (waybill_no,))
         if cursor.rowcount == 0:
             raise HTTPException(status_code=404, detail="运单不存在")
+        _record_waybill_history(conn, waybill_no, "delete", before, None)
+
+
+@app.get("/api/waybills/{waybill_no}/history")
+def waybill_history(waybill_no: str) -> list[dict]:
+    """运单变更历史：create / update / delete 全量快照，按时间倒序。"""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, action, before_json, after_json, changed_at, source FROM waybill_history WHERE waybill_no = ? ORDER BY id DESC",
+            (waybill_no,),
+        ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "action": r["action"],
+            "before": json.loads(r["before_json"]) if r["before_json"] else None,
+            "after": json.loads(r["after_json"]) if r["after_json"] else None,
+            "changedAt": r["changed_at"],
+            "source": r["source"],
+        }
+        for r in rows
+    ]
 
 
 @app.get("/api/fleet", response_model=FleetOut)
@@ -628,13 +670,44 @@ def clear_simulations(
     """
     _require_admin_token(x_demo_token)
     with get_conn() as conn:
+        # 先归档再删：审计记录不因"清理列表"而永久丢失
+        doomed = conn.execute(
+            """SELECT * FROM simulation_runs
+               WHERE id NOT IN (SELECT id FROM simulation_runs ORDER BY id DESC LIMIT ?)""",
+            (keep,),
+        ).fetchall()
+        archived_at = datetime.now().isoformat(timespec="seconds")
+        for row in doomed:
+            conn.execute(
+                "INSERT INTO simulation_runs_archive (run_id, archived_at, payload_json) VALUES (?, ?, ?)",
+                (row["id"], archived_at, json.dumps(dict(row), ensure_ascii=False)),
+            )
         cursor = conn.execute(
             """DELETE FROM simulation_runs
                WHERE id NOT IN (SELECT id FROM simulation_runs ORDER BY id DESC LIMIT ?)""",
             (keep,),
         )
         deleted = cursor.rowcount
-    return {"deleted": deleted, "kept": keep}
+    return {"deleted": deleted, "kept": keep, "archived": len(doomed)}
+
+
+@app.get("/api/simulations/archive")
+def list_simulation_archive(limit: Annotated[int, Query(ge=1, le=200)] = 20) -> list[dict]:
+    """被清理的仿真记录归档（只读，用于事后审计）。"""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, run_id, archived_at, payload_json FROM simulation_runs_archive ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [
+        {
+            "archiveId": r["id"],
+            "runId": r["run_id"],
+            "archivedAt": r["archived_at"],
+            "run": json.loads(r["payload_json"]),
+        }
+        for r in rows
+    ]
 
 
 @app.get(

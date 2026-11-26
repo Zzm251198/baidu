@@ -336,7 +336,16 @@ def test_simulations_cleanup_keeps_newest(client, sample_order, sample_route):
 
     resp = client.delete("/api/simulations", params={"keep": 1})
     assert resp.status_code == 200
-    assert resp.json() == {"deleted": len(before) - 1, "kept": 1}
+    body = resp.json()
+    # 同一 client 会话里前面的用例也会写 simulation_runs，故只断言"删了且只剩 1 条"
+    assert body["deleted"] >= 1
+    assert body["kept"] == 1
+    # 历史留存：被删的记录先归档，不丢审计（归档表会跨用例累积，故用增量断言）
+    assert body["archived"] >= 1
+    archived = client.get("/api/simulations/archive", params={"limit": 200}).json()
+    assert len(archived) >= body["archived"]
+    kept_id = max(run["id"] for run in before)
+    assert archived[0]["runId"] == max(run["id"] for run in before if run["id"] != kept_id)
 
     after = client.get("/api/simulations", params={"limit": 200}).json()
     assert len(after) == 1
