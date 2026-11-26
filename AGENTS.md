@@ -39,3 +39,31 @@
 - dist 坑：`dist/index.html` 是手动构建的快照——代码更新后它不会自动跟进。**演示/拷 U 盘前必须 `npm run release`**（= build + 功能标记校验 + 生成 `release/演示版-<日期>-<commit>.html` 与使用说明；校验不过会失败退出）。标记必须选**会渲染到页面**的文案（注释里的字会被构建剥离——第一版用「推演舞台」就踩了这个坑）。2026-11 曾两次出现 dist 落后源码若干提交。手工验证 dist 是否含某特性：用 `[System.IO.File]::ReadAllText($p, UTF8)` 读再搜——PowerShell 5.1 的 `Get-Content` 对无 BOM UTF-8 按 GBK 读，中文字符串必搜不到（假阴性）
 - 依赖坑：本机 npm 10.9.x 装 vitest 会崩在 `#loadPeerSet`；用 `npx -y npm@11 install` 绕过。切记 `--legacy-peer-deps` 会漏装 peer（`react-is` 被裁掉会直接导致 recharts 打包失败）
 - 审计坑：本机 registry 指向 npmmirror，它不实现 audit 接口（报 NOT_IMPLEMENTED）——跑 `npm audit --registry=https://registry.npmjs.org`。npm 11 会警告 esbuild postinstall 被 allowScripts 拦截：无碍，esbuild 0.25 起用可选依赖放平台二进制，构建/测试照常。2026-11 已修至 audit 归零（vite 6.4 + vitest 4.1.12），后续新增依赖后建议复跑一次
+
+## 数据基线变更清单（改 492/248/186 类数字时必看）
+
+基线数字散落在 **6 个地方**，只改一处必然出现"本地绿、CI 红"。以 2026-11 的 248→250 / 492→494 为例：
+
+| # | 位置 | 内容 |
+|---|---|---|
+| 1 | `public/data/agv_pool.json` / `extra_waybills.json` | 车队台数与额外运单（种子源头） |
+| 2 | `backend/app/db.py` | 种子组装、快照视图 `v_fleet_current` |
+| 3 | `backend/tests/*.py` | `SEEDED_WAYBILL_COUNT`、fleet 250/192/33/22、告警 15/12 |
+| 4 | `tests/**/*.ts` | `fleet.test.ts` 的 250/192/22、`httpSource.test.ts` 回退快照 |
+| 5 | `e2e/*.ts` | `192 辆`、`在线 250 台中的 192 台`、`250 台`、`494 → 32 → 6 → 2`、`12 个异常` |
+| 6 | **`.github/workflows/ci.yml`** | 「数据口径自检」里硬编码的 `assert len(rows) == 494`（最容易漏） |
+
+**改动顺序（一次改完，再跑一遍）**：
+
+1. 先 `grep -rn "492\|248\|186\|37\|13 个异常" . --exclude-dir=node_modules --exclude-dir=.git` 列全影响面
+2. 改 1→2（数据与种子）→ 跑 `pytest`
+3. 改 3（后端断言）→ 跑 `pytest`
+4. 改 4（前端单测）→ 跑 `npm run test`
+5. 改 5（E2E）→ **只跑失败文件**，最后再整包一次
+6. 改 6（CI 自检）+ 文档（README / AGENTS / docs/演示与答辩.md）
+7. 推送后看 CI 三 job
+
+**连带影响提醒（本轮踩过的）**：
+- 车队数变化会改「派车网点池」→ `test_simulation_parity` 的前置条件（某站唯一待命车）可能失效
+- 低电车数变化会改「低电占比 >60% 的站点数」→ 动态告警 9/10、异常 12/13 跟着变
+- 新增车若驻在被断言的车站（如松岗）→ `filtered["count"] == 9` 变 10
