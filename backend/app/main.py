@@ -414,6 +414,37 @@ def list_transitions(waybill_no: str) -> dict:
     }
 
 
+@app.get("/api/stats/line-load")
+def stats_line_load() -> list[dict]:
+    """线路负载（后端聚合，替代前端全量计算）。
+
+    口径与前端 buildLineLoad 一致：负载=该线运单重量和；运力=800+站数×40；负载率=负载/运力。
+    """
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT line_name, ROUND(SUM(weight_ton), 1) AS load
+               FROM waybills WHERE deleted_at IS NULL GROUP BY line_name"""
+        ).fetchall()
+        stations = {
+            r["name"]: len(json.loads(r["stations"]))
+            for r in conn.execute("SELECT name, stations FROM lines")
+        }
+    result = []
+    for row in rows:
+        station_count = stations.get(row["line_name"], 0)
+        capacity = 800 + station_count * 40
+        load = float(row["load"] or 0)
+        result.append(
+            {
+                "lineName": row["line_name"],
+                "loadTon": load,
+                "capacityTon": capacity,
+                "rate": min(999, round(load / capacity * 100)) if capacity else 0,
+            }
+        )
+    return sorted(result, key=lambda item: item["rate"], reverse=True)
+
+
 @app.get("/api/fleet", response_model=FleetOut)
 def get_fleet() -> FleetOut:
     """车队聚合：优先读快照当前版（数据集接收后的最新版本），老库无快照回退旧表。"""
