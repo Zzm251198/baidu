@@ -333,6 +333,9 @@ def _migrate(conn) -> None:
         conn.execute("UPDATE waybills SET business_date = month || '-01'")
     if "ingested_at" not in wb_cols:
         conn.execute("ALTER TABLE waybills ADD COLUMN ingested_at TEXT")
+    if "deleted_at" not in wb_cols:
+        # 软删除：行保留、列表默认过滤，历史与审计都不丢
+        conn.execute("ALTER TABLE waybills ADD COLUMN deleted_at TEXT")
 
     old_fleet = conn.execute("SELECT COUNT(*) AS n FROM fleet").fetchone()["n"]
     snap_count = conn.execute("SELECT COUNT(*) AS n FROM fleet_snapshots").fetchone()["n"]
@@ -420,15 +423,16 @@ def _ensure_waybills_fk(conn) -> None:
             duration_min INTEGER NOT NULL CHECK (duration_min >= 0),
             hour         INTEGER NOT NULL CHECK (hour BETWEEN 0 AND 23),
             business_date TEXT,
-            ingested_at   TEXT
+            ingested_at   TEXT,
+            deleted_at    TEXT
         )"""
     )
     conn.execute(
         """INSERT INTO waybills_fk
            (id, waybill_no, line_name, station, month, category, weight_ton, piece_count,
-            distance_km, duration_min, hour, business_date, ingested_at)
+            distance_km, duration_min, hour, business_date, ingested_at, deleted_at)
            SELECT id, waybill_no, line_name, station, month, category, weight_ton, piece_count,
-                  distance_km, duration_min, hour, business_date, ingested_at
+                  distance_km, duration_min, hour, business_date, ingested_at, deleted_at
            FROM waybills"""
     )
     conn.execute("DROP TABLE waybills")

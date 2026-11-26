@@ -143,7 +143,7 @@ def health(verbose: Annotated[bool, Query()] = False) -> dict:
     属于内部信息，需要显式 ?verbose=1 才给——排障时够用，平时不泄露。
     """
     with get_conn() as conn:
-        waybills = conn.execute("SELECT COUNT(*) AS n FROM waybills").fetchone()["n"]
+        waybills = conn.execute("SELECT COUNT(*) AS n FROM waybills WHERE deleted_at IS NULL").fetchone()["n"]
         lines = conn.execute("SELECT COUNT(*) AS n FROM lines").fetchone()["n"]
 
     payload: dict = {
@@ -177,7 +177,7 @@ def list_waybills(
     category: Annotated[str | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=5000)] = 2000,
 ) -> list[WaybillOut]:
-    clauses: list[str] = []
+    clauses: list[str] = ["deleted_at IS NULL"]
     params: list[object] = []
     if line:
         clauses.append("line_name = ?")
@@ -202,7 +202,7 @@ def list_waybills(
 @app.get("/api/waybills/{waybill_no}", response_model=WaybillOut)
 def get_waybill(waybill_no: str) -> WaybillOut:
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM waybills WHERE waybill_no = ?", (waybill_no,)).fetchone()
+        row = conn.execute("SELECT * FROM waybills WHERE waybill_no = ? AND deleted_at IS NULL", (waybill_no,)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="运单不存在")
     return _row_to_waybill(row)
@@ -241,9 +241,21 @@ def _record_waybill_history(conn, waybill_no: str, action: str, before, after) -
 def create_waybill(payload: WaybillCreate) -> WaybillOut:
     with get_conn() as conn:
         _assert_line_station(conn, payload.lineName, payload.station)
-        exists = conn.execute("SELECT 1 FROM waybills WHERE waybill_no = ?", (payload.waybillNo,)).fetchone()
-        if exists:
+        exists = conn.execute("SELECT deleted_at FROM waybills WHERE waybill_no = ?", (payload.waybillNo,)).fetchone()
+        if exists and exists["deleted_at"] is None:
             raise HTTPException(status_code=409, detail="运单号已存在")
+        if exists:
+            # 已软删的运单号复用：覆盖字段并复活（不新增行，避免 UNIQUE 冲突）
+            conn.execute(
+                """UPDATE waybills SET line_name=?, station=?, month=?, category=?, weight_ton=?,
+                       piece_count=?, distance_km=?, duration_min=?, hour=?, deleted_at=NULL
+                   WHERE waybill_no=?""",
+                (payload.lineName, payload.station, payload.month, payload.category, payload.weightTon,
+                 payload.pieceCount, payload.distanceKm, payload.durationMin, payload.hour, payload.waybillNo),
+            )
+            revived = conn.execute("SELECT * FROM waybills WHERE waybill_no = ?", (payload.waybillNo,)).fetchone()
+            _record_waybill_history(conn, payload.waybillNo, "update", None, revived)
+            return _row_to_waybill(revived)
         conn.execute(
             """INSERT INTO waybills
                (id, waybill_no, line_name, station, month, category,
@@ -263,7 +275,7 @@ def create_waybill(payload: WaybillCreate) -> WaybillOut:
                 payload.hour,
             ),
         )
-        row = conn.execute("SELECT * FROM waybills WHERE waybill_no = ?", (payload.waybillNo,)).fetchone()
+        row = conn.execute("SELECT * FROM waybills WHERE waybill_no = ? AND deleted_at IS NULL", (payload.waybillNo,)).fetchone()
         _record_waybill_history(conn, payload.waybillNo, "create", None, row)
     return _row_to_waybill(row)
 
@@ -288,7 +300,7 @@ def update_waybill(waybill_no: str, payload: WaybillUpdate) -> WaybillOut:
     values = list(fields.values())
 
     with get_conn() as conn:
-        before = conn.execute("SELECT * FROM waybills WHERE waybill_no = ?", (waybill_no,)).fetchone()
+        before = conn.execute("SELECT * FROM waybills WHERE waybill_no = ? AND deleted_at IS NULL", (waybill_no,)).fetchone()
         if "station" in fields:
             # 只改站时也要保证站点存在于主数据（线路归属由现有行的 line_name 决定）
             current = conn.execute("SELECT line_name FROM waybills WHERE waybill_no = ?", (waybill_no,)).fetchone()
@@ -300,7 +312,7 @@ def update_waybill(waybill_no: str, payload: WaybillUpdate) -> WaybillOut:
         )
         if cursor.rowcount == 0:
             raise HTTPException(status_code=404, detail="运单不存在")
-        row = conn.execute("SELECT * FROM waybills WHERE waybill_no = ?", (waybill_no,)).fetchone()
+        row = conn.execute("SELECT * FROM waybills WHERE waybill_no = ? AND deleted_at IS NULL", (waybill_no,)).fetchone()
         _record_waybill_history(conn, waybill_no, "update", before, row)
     return _row_to_waybill(row)
 
@@ -308,10 +320,11 @@ def update_waybill(waybill_no: str, payload: WaybillUpdate) -> WaybillOut:
 @app.delete("/api/waybills/{waybill_no}", status_code=204)
 def delete_waybill(waybill_no: str) -> None:
     with get_conn() as conn:
-        before = conn.execute("SELECT * FROM waybills WHERE waybill_no = ?", (waybill_no,)).fetchone()
-        cursor = conn.execute("DELETE FROM waybills WHERE waybill_no = ?", (waybill_no,))
-        if cursor.rowcount == 0:
+        before = conn.execute("SELECT * FROM waybills WHERE waybill_no = ? AND deleted_at IS NULL", (waybill_no,)).fetchone()
+        if before is None:
             raise HTTPException(status_code=404, detail="运单不存在")
+        conn.execute("UPDATE waybills SET deleted_at = ? WHERE waybill_no = ?",
+                     (datetime.now().isoformat(timespec="seconds"), waybill_no))
         _record_waybill_history(conn, waybill_no, "delete", before, None)
 
 

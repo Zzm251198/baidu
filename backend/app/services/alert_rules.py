@@ -64,7 +64,7 @@ def _round_half_up(value: float) -> int:
 def _station_congestion(conn) -> list[dict]:
     """按站聚合货量并归一化成 0-100 的积压指数，返回按指数降序的列表。"""
     rows = conn.execute(
-        "SELECT station, SUM(weight_ton) AS volume FROM waybills GROUP BY station"
+        "SELECT station, SUM(weight_ton) AS volume FROM waybills WHERE deleted_at IS NULL GROUP BY station"
     ).fetchall()
 
     volumes = []
