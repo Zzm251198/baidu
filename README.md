@@ -24,6 +24,10 @@
 
 ![后端数据库组成](docs/img/db-schema.png)
 
+**原始数据库查询截图**（sqlite3 对 cargo.db 的 `.tables` / `.schema` / 各表真实数据）：
+
+![原始数据库查询](docs/img/db-raw.png)
+
 
 ## 快速开始
 
