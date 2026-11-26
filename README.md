@@ -20,6 +20,10 @@
 
 ![批量多场景](docs/img/batch-monte-carlo.png)
 
+**后端数据库组成**（SQLite 单文件 5 张表：线网 / 运单 / 告警 / 车队快照 / 仿真审计）：
+
+![后端数据库组成](docs/img/db-schema.png)
+
 
 ## 快速开始
 
