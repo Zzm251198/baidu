@@ -114,6 +114,37 @@ CREATE TABLE IF NOT EXISTS fleet (
     battery     TEXT NOT NULL
 );
 
+-- ── 数据集接收层（2026-11 新增：随时接收外部数据集，历史永久保留）──
+-- 原始终生层：收到的数据集原样全量落库，永不改写——加工错了可从这里重放
+CREATE TABLE IF NOT EXISTS raw_ingest (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    received_at    TEXT NOT NULL,
+    dataset        TEXT NOT NULL,
+    business_date  TEXT NOT NULL,
+    source         TEXT NOT NULL DEFAULT 'manual',
+    row_count      INTEGER NOT NULL,
+    payload_json   TEXT NOT NULL
+);
+
+-- 车队快照（SCD-2 缓慢变化维度）：每个数据集封版旧行、插入新行，历史全保留
+CREATE TABLE IF NOT EXISTS fleet_snapshots (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    valid_from       TEXT NOT NULL,
+    valid_to         TEXT,
+    total            INTEGER NOT NULL,
+    active           INTEGER NOT NULL,
+    idle             INTEGER NOT NULL,
+    low_battery      INTEGER NOT NULL,
+    charging         INTEGER NOT NULL,
+    battery          TEXT NOT NULL,
+    source_ingest_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_fleet_snap_current ON fleet_snapshots(valid_to);
+
+-- 当前版本视图：查询层只看 valid_to IS NULL 的行
+CREATE VIEW IF NOT EXISTS v_fleet_current AS
+    SELECT * FROM fleet_snapshots WHERE valid_to IS NULL ORDER BY id DESC LIMIT 1;
+
 -- 每次仿真落一条，便于复盘与审计（同输入必然同输出）
 CREATE TABLE IF NOT EXISTS simulation_runs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -267,6 +298,33 @@ def _build_waybills(lines: list[dict] | None = None) -> list[tuple]:
     return rows
 
 
+def _migrate(conn) -> None:
+    """轻量迁移（幂等）：老库升级到数据集接收版。
+
+    1. waybills 补 business_date / ingested_at 两列（存量行回填种子口径）
+    2. fleet 旧表若有数据而 fleet_snapshots 为空 → 播种一条初始快照（valid_to=NULL 即当前）
+    """
+    wb_cols = {row[1] for row in conn.execute("PRAGMA table_info(waybills)").fetchall()}
+    if "business_date" not in wb_cols:
+        conn.execute("ALTER TABLE waybills ADD COLUMN business_date TEXT")
+        conn.execute("UPDATE waybills SET business_date = month || '-01'")
+    if "ingested_at" not in wb_cols:
+        conn.execute("ALTER TABLE waybills ADD COLUMN ingested_at TEXT")
+
+    old_fleet = conn.execute("SELECT COUNT(*) AS n FROM fleet").fetchone()["n"]
+    snap_count = conn.execute("SELECT COUNT(*) AS n FROM fleet_snapshots").fetchone()["n"]
+    if old_fleet > 0 and snap_count == 0:
+        row = conn.execute("SELECT * FROM fleet WHERE id = 1").fetchone()
+        if row:
+            conn.execute(
+                """INSERT INTO fleet_snapshots
+                   (valid_from, valid_to, total, active, idle, low_battery, charging, battery, source_ingest_id)
+                   VALUES (?, NULL, ?, ?, ?, ?, ?, ?, NULL)""",
+                ("2026-11-01", row["total"], row["active"], row["idle"],
+                 row["low_battery"], row["charging"], row["battery"]),
+            )
+
+
 def init_db(force: bool = False) -> None:
     """建表 + 首次写入种子数据（库已存在则不重复灌）。"""
     with get_conn() as conn:
@@ -277,6 +335,7 @@ def init_db(force: bool = False) -> None:
 
         existing = conn.execute("SELECT COUNT(*) AS n FROM waybills").fetchone()["n"]
         if existing and not force:
+            _migrate(conn)  # 老库升级（补列/播种快照）后直接返回
             return
 
         lines = load_line_definitions()
@@ -301,3 +360,6 @@ def init_db(force: bool = False) -> None:
             "INSERT OR REPLACE INTO fleet(id, total, active, idle, low_battery, charging, battery) VALUES (1, ?, ?, ?, ?, ?, ?)",
             (total, active, idle, low_battery, charging, json.dumps(battery, ensure_ascii=False)),
         )
+
+        # 种子灌完后跑迁移：新库也得到一条初始车队快照（SCD-2 起点）
+        _migrate(conn)

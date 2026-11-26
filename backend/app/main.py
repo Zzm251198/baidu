@@ -32,6 +32,8 @@ from .schemas import (
     CostRequest,
     FleetOut,
     FleetVehiclesOut,
+    IngestOut,
+    IngestRequest,
     LineOut,
     SimulateRequest,
     SimulationRunOut,
@@ -79,6 +81,8 @@ def _row_to_waybill(row) -> WaybillOut:
         distanceKm=row["distance_km"],
         durationMin=row["duration_min"],
         hour=row["hour"],
+        businessDate=row["business_date"],
+        ingestedAt=row["ingested_at"],
     )
 
 
@@ -272,8 +276,11 @@ def delete_waybill(waybill_no: str) -> None:
 
 @app.get("/api/fleet", response_model=FleetOut)
 def get_fleet() -> FleetOut:
+    """车队聚合：优先读快照当前版（数据集接收后的最新版本），老库无快照回退旧表。"""
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM fleet WHERE id = 1").fetchone()
+        row = conn.execute("SELECT * FROM v_fleet_current").fetchone()
+        if row is None:
+            row = conn.execute("SELECT * FROM fleet WHERE id = 1").fetchone()
     if row is None:
         raise HTTPException(status_code=500, detail="车队数据未初始化")
     return FleetOut(
@@ -307,6 +314,151 @@ def list_fleet_vehicles(station: str | None = Query(default=None, description="�
         for a in agvs
     ]
     return FleetVehiclesOut(count=len(items), agvs=items)
+
+
+# ─────────────── 数据集接收（随时可调：外部系统推数据进库） ───────────────
+
+_WAYBILL_REQUIRED = {"waybillNo", "lineName", "station", "month", "category", "weightTon"}
+_FLEET_REQUIRED = {"total", "active", "idle", "lowBattery", "charging"}
+
+
+@app.post("/api/ingest/dataset", response_model=IngestOut, status_code=201)
+def ingest_dataset(payload: IngestRequest) -> IngestOut:
+    """接收一份数据集，随时可调。统一动作：原始数据全量落 raw_ingest（永不改写，可审计可重放），再按类型加工：
+
+    - waybills：运单号已存在的跳过（事实表只增不覆盖，历史天然保留）；新单写入并打 business_date / ingested_at。
+    - fleet：SCD-2 快照——当前版本封版（valid_to=本次业务日期），插入新行作为当前版本；历史全保留。
+    - alerts：告警事件直接追加（id 自增）。
+    """
+    rows = [r.model_dump() for r in payload.rows]
+    received_at = datetime.now().isoformat(timespec="seconds")
+
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO raw_ingest (received_at, dataset, business_date, source, row_count, payload_json) VALUES (?, ?, ?, ?, ?, ?)",
+            (received_at, payload.dataset, payload.businessDate, payload.source, len(rows), json.dumps(rows, ensure_ascii=False)),
+        )
+        ingest_id = cur.lastrowid
+
+        inserted = skipped = 0
+        note = ""
+
+        if payload.dataset == "waybills":
+            for r in rows:
+                missing = _WAYBILL_REQUIRED - r.keys()
+                if missing:
+                    skipped += 1
+                    continue
+                dup = conn.execute("SELECT 1 FROM waybills WHERE waybill_no = ?", (r["waybillNo"],)).fetchone()
+                if dup:
+                    skipped += 1
+                    continue
+                conn.execute(
+                    """INSERT INTO waybills
+                       (id, waybill_no, line_name, station, month, category,
+                        weight_ton, piece_count, distance_km, duration_min, hour,
+                        business_date, ingested_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (r.get("id") or r["waybillNo"], r["waybillNo"], r["lineName"], r["station"],
+                     r["month"], r["category"], float(r["weightTon"]),
+                     int(r.get("pieceCount") or 0), float(r.get("distanceKm") or 0),
+                     int(r.get("durationMin") or 0), int(r.get("hour") or 0),
+                     payload.businessDate, received_at),
+                )
+                inserted += 1
+            note = "运单只增不覆盖：新单入库，重复运单号跳过"
+
+        elif payload.dataset == "fleet":
+            if not rows:
+                raise HTTPException(status_code=422, detail="fleet 数据集至少需要一行快照")
+            snap = rows[0]
+            missing = _FLEET_REQUIRED - snap.keys()
+            if missing:
+                raise HTTPException(status_code=422, detail="fleet 快照缺字段：" + ", ".join(sorted(missing)))
+            battery = snap.get("battery") or [
+                {"name": "电量充足", "value": 65, "color": "#10B981", "glow": "rgba(16,185,129,.6)"},
+                {"name": "中等电量", "value": 25, "color": "#3B82F6", "glow": "rgba(59,130,246,.6)"},
+                {"name": "低电量", "value": 10, "color": "#EF4444", "glow": "rgba(239,68,68,.6)"},
+            ]
+            conn.execute(
+                "UPDATE fleet_snapshots SET valid_to = ? WHERE valid_to IS NULL AND valid_from < ?",
+                (payload.businessDate, payload.businessDate),
+            )
+            conn.execute(
+                """INSERT INTO fleet_snapshots
+                   (valid_from, valid_to, total, active, idle, low_battery, charging, battery, source_ingest_id)
+                   VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?)""",
+                (payload.businessDate, int(snap["total"]), int(snap["active"]), int(snap["idle"]),
+                 int(snap["lowBattery"]), int(snap["charging"]),
+                 json.dumps(battery, ensure_ascii=False), ingest_id),
+            )
+            inserted = 1
+            note = "SCD-2 快照：旧行封版保留，新行为当前版本"
+
+        elif payload.dataset == "alerts":
+            for r in rows:
+                if not r.get("message"):
+                    skipped += 1
+                    continue
+                conn.execute(
+                    "INSERT INTO alerts (time, type, message, station) VALUES (?, ?, ?, ?)",
+                    (r.get("time") or received_at[11:19], r.get("type") or "info", r["message"], r.get("station")),
+                )
+                inserted += 1
+            note = "告警事件追加（id 自增）"
+
+    return IngestOut(
+        ingestId=ingest_id, dataset=payload.dataset, businessDate=payload.businessDate,
+        received=len(rows), inserted=inserted, skipped=skipped, note=note,
+    )
+
+
+@app.get("/api/ingest")
+def list_ingests(limit: Annotated[int, Query(ge=1, le=100)] = 20) -> list[dict]:
+    """摄取历史：收到过哪些数据集、何时、多少行（不含正文）。"""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, received_at, dataset, business_date, source, row_count FROM raw_ingest ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [
+        {
+            "id": r["id"], "receivedAt": r["received_at"], "dataset": r["dataset"],
+            "businessDate": r["business_date"], "source": r["source"], "rowCount": r["row_count"],
+        }
+        for r in rows
+    ]
+
+
+@app.get("/api/ingest/{ingest_id}")
+def get_ingest(ingest_id: int) -> dict:
+    """原始数据集回看：payload 全量返回（审计 / 重放用）。"""
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM raw_ingest WHERE id = ?", (ingest_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="摄取记录不存在")
+    return {
+        "id": row["id"], "receivedAt": row["received_at"], "dataset": row["dataset"],
+        "businessDate": row["business_date"], "source": row["source"],
+        "rowCount": row["row_count"], "rows": json.loads(row["payload_json"]),
+    }
+
+
+@app.get("/api/fleet/history")
+def fleet_history() -> list[dict]:
+    """车队快照全历史（SCD-2）：任意时点的车队状态都可回看。"""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, valid_from, valid_to, total, active, idle, low_battery, charging FROM fleet_snapshots ORDER BY valid_from, id",
+        ).fetchall()
+    return [
+        {
+            "id": r["id"], "validFrom": r["valid_from"], "validTo": r["valid_to"] or "当前",
+            "total": r["total"], "active": r["active"], "idle": r["idle"],
+            "lowBattery": r["low_battery"], "charging": r["charging"],
+        }
+        for r in rows
+    ]
 
 
 @app.get("/api/alerts", response_model=list[AlertOut])

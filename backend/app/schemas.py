@@ -24,6 +24,9 @@ class WaybillOut(BaseModel):
     distanceKm: float
     durationMin: int
     hour: int
+    # 数据集接收打上的时间戳（种子数据为 None）
+    businessDate: str | None = None
+    ingestedAt: str | None = None
 
 
 class WaybillCreate(BaseModel):
@@ -81,6 +84,29 @@ class AgvVehicleOut(BaseModel):
     status: str
     battery: int
     capacityKg: int
+
+
+class IngestRow(BaseModel):
+    """数据集行：字段按 dataset 类型在端点内校验（这里保持宽松以便接收异构源）。"""
+    model_config = {"extra": "allow"}
+
+
+class IngestRequest(BaseModel):
+    """数据集接收：随时可调，按 dataset + business_date 幂等处理。"""
+    dataset: str = Field(pattern="^(waybills|fleet|alerts)$")
+    businessDate: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    source: str = "manual"
+    rows: list[IngestRow]
+
+
+class IngestOut(BaseModel):
+    ingestId: int
+    dataset: str
+    businessDate: str
+    received: int
+    inserted: int
+    skipped: int
+    note: str
 
 
 class FleetVehiclesOut(BaseModel):

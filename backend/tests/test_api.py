@@ -78,6 +78,8 @@ def test_waybills_contract_and_count(client):
     expected_fields = {
         "id", "waybillNo", "lineName", "station", "month",
         "category", "weightTon", "pieceCount", "distanceKm", "durationMin", "hour",
+        # 数据集接收打上的时间戳（2026-11 起契约含这两个字段，种子数据为 None）
+        "businessDate", "ingestedAt",
     }
     assert set(rows[0].keys()) == expected_fields
 
