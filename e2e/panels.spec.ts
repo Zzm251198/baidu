@@ -5,7 +5,7 @@
  *
  * 为什么值得 E2E：弹层是 createPortal 渲染到 body 的，单测碰不到；
  * 而"点了没反应""数字对不上"只有真开浏览器才能抓到。
- * 数字口径：车池固定 248 台（agv_pool.json），排行行数 mock/http 两源一致（≥100 稳妥）。
+ * 数字口径：车池固定 250 台（agv_pool.json），排行行数 mock/http 两源一致（≥100 稳妥）。
  */
 import { expect, test } from '@playwright/test';
 
@@ -13,14 +13,14 @@ const VIEWPORT = { width: 1920, height: 929 };
 
 async function waitForDashboard(page: import('@playwright/test').Page): Promise<void> {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
-  await expect(page.getByText('186 辆')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText('192 辆')).toBeVisible({ timeout: 30_000 });
   await page.waitForTimeout(1200);
 }
 
 test.describe('右侧面板独立窗口', () => {
   test.use({ viewport: VIEWPORT });
 
-  test('车队电量窗口：全车队 248 台，按站点分组且低电量站排前', async ({ page }) => {
+  test('车队电量窗口：全车队 250 台，按站点分组且低电量站排前', async ({ page }) => {
     await waitForDashboard(page);
 
     await page.getByRole('button', { name: '展开全车队电量明细' }).click();
@@ -28,7 +28,7 @@ test.describe('右侧面板独立窗口', () => {
     const modal = page.locator('.fixed.inset-0.z-\\[9999\\]');
     await expect(modal).toBeVisible();
     await expect(modal.getByText('小车电量监控 · 全车队明细')).toBeVisible();
-    await expect(modal.getByText('248 台')).toBeVisible();
+    await expect(modal.getByText('250 台')).toBeVisible();
 
     // 松岗配车最多（9 辆）：物流中心邻近 + 货运量双因子配比的第一名
     await expect(modal.getByText('松岗', { exact: true })).toBeVisible();
@@ -37,7 +37,7 @@ test.describe('右侧面板独立窗口', () => {
     // 分组里能看到电量芯片（车号尾段 + 百分号）
     const chips = modal.locator('.station-agv-chip');
     await expect(chips.first()).toBeVisible();
-    expect(await chips.count()).toBe(248);
+    expect(await chips.count()).toBe(250);
 
     // 关闭后弹层消失
     await modal.getByRole('button', { name: '关闭弹层' }).click();
@@ -75,9 +75,9 @@ test.describe('右侧面板独立窗口', () => {
     await expect(overload.first()).toBeVisible();
     expect(await overload.count()).toBe(5);
 
-    // 规则二：低电量小车占比 >60%（车池编排后 5 个站 75%）
+    // 规则二：低电量小车占比 >60%（车池编排后 4 个站超阈值）
     const lowBattery = page.getByText(/低电量小车 \d+\/\d+ 辆（\d+%），超过 60% 告警阈值/);
     await expect(lowBattery.first()).toBeVisible();
-    expect(await lowBattery.count()).toBe(5);
+    expect(await lowBattery.count()).toBe(4);
   });
 });

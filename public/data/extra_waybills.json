@@ -1,0 +1,26 @@
+[
+  {
+    "waybillNo": "YD-WMS-1127-01",
+    "lineName": "地铁11号线",
+    "station": "深圳机场",
+    "month": "2026-11",
+    "category": "电子产品",
+    "weightTon": 22.4,
+    "pieceCount": 310,
+    "distanceKm": 13.8,
+    "durationMin": 30,
+    "hour": 9
+  },
+  {
+    "waybillNo": "YD-WMS-1127-02",
+    "lineName": "地铁6号线",
+    "station": "松岗",
+    "month": "2026-11",
+    "category": "生鲜食品",
+    "weightTon": 12.8,
+    "pieceCount": 180,
+    "distanceKm": 16.4,
+    "durationMin": 33,
+    "hour": 14
+  }
+]

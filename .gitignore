@@ -52,3 +52,4 @@ blob-report
 *.njsproj
 *.sln
 *.sw?
+*.bak

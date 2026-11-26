@@ -11,7 +11,7 @@ test.describe('推演舞台', () => {
 
   test('事件流按时钟推进，控制条可交互', async ({ page }) => {
     await page.goto('/', { waitUntil: 'domcontentloaded' });
-    await expect(page.getByText('186 辆')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('192 辆')).toBeVisible({ timeout: 30_000 });
 
     await page.getByRole('button', { name: '仿真模拟' }).click();
     await page.waitForTimeout(400);
@@ -52,7 +52,7 @@ test.describe('推演舞台', () => {
 
   test('批量仿真：N 单共享资源推演 + 运营指标', async ({ page }) => {
     await page.goto('/', { waitUntil: 'domcontentloaded' });
-    await expect(page.getByText('186 辆')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('192 辆')).toBeVisible({ timeout: 30_000 });
     await page.getByRole('button', { name: '仿真模拟' }).click();
     await page.waitForTimeout(400);
 

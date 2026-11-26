@@ -1,0 +1,20 @@
+数据：车队 248→250、运单 492→494，并修快照"未来生效"bug
+
+## 数据基线（按真实数据统一）
+- agv_pool：250 台（在任务 192 / 待命 33 / 充电 25 / 低电 22）；新增 2 台驻 福田、会展中心
+- 运单：新增 public/data/extra_waybills.json（2 条），db.py 种子时一并写入 → 新装环境也是 494
+- 开发库：把导入的 250 快照 valid_from 改为当天，v_fleet_current 返回 250/192
+
+## 修 bug：v_fleet_current 不看生效日期
+原视图只取 valid_to IS NULL，导致"未来日期"的快照立刻生效（提前录入会篡改当前值）。
+改为 valid_from <= date('now') AND (valid_to IS NULL OR valid_to > date('now'))。
+对应 test_ingest 的语义断言也改为"未来快照不改变当前值"。
+
+## 告警口径
+低电车 25→22 后，低电占比 >60% 的站从 5 个变 4 个：
+动态告警 10→9，合计 16→15，异常 13→12（前端/后端/E2E/文档同步）。
+
+## 测试
+- pytest 63 passed（含 test_ingest 语义修正、派车池前置条件重建）
+- Vitest 248 passed（fleet 低电断言 25→22）
+- E2E 22 passed（面板 250 台、4 条低电告警、12 个异常）

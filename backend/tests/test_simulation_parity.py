@@ -47,7 +47,7 @@ def test_configs_are_read_from_public_data_not_hardcoded():
     # 车池是完整的 248 台（兜底默认只有 4 台，能一眼区分是否读到了 json）
     with (CONFIG_DIR / "agv_pool.json").open(encoding="utf-8") as handle:
         pool_json = json.load(handle)
-    assert len(config["agvPool"]["agvs"]) == len(pool_json["agvs"]) == 248
+    assert len(config["agvPool"]["agvs"]) == len(pool_json["agvs"]) == 250
     assert config["agvPool"]["lowBatteryThreshold"] == pool_json["lowBatteryThreshold"]
 
 

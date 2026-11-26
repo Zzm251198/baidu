@@ -1,4 +1,4 @@
-# AGENTS.md — 本项目的工作规则入口
+﻿# AGENTS.md — 本项目的工作规则入口
 
 本仓库有一份长期生效的协作规则：**[AI工作实战导师提示词.md](AI工作实战导师提示词.md)**。
 默认按"边工作、边教学、边成长"的模式推进：我既是执行助手，也是导师与排查助手，目标是让你最终能独立完成同类工作。
@@ -15,10 +15,10 @@
 - 深圳轨道物流 AGV 仿真系统：React 19 + Vite 6 + 百度地铁库 + Python/FastAPI/SQLite
 - 分支 `main`（原 `refactor/p0-remediation` 已快进合并，远程同名分支保留作参考）；前端 3000、后端 8000（`VITE_DATA_SOURCE=mock|http`）
 - 远程仓库：`Zzm251198/baidu`（public），push 后自动跑 `.github/workflows/ci.yml`，三个 job 均绿
-- 验证基线（回归对表，2026-11 纯地铁口径）：186 辆 / 16 线 / 492 单 / 36 分钟 / 13 异常（含动态规则告警：负载≥80 前 5 条 + 低电占比>60 共 5 条）；**`/api/alerts` 返回 16 条（13 条异常 = 3 种子 + 10 动态），动态规则已下沉后端（`services/alert_rules.py`），接口与页面同源**；牛湖→公明广场 72 分钟 / 27 站 / 1 换乘 / 收入 603.00 成本 125.10 利润 477.90；1920×929 监控页首屏完整（2026-11 布局重排为纵向流，允许滚动、禁横向溢出），数据页/仿真页仍一屏
+- 验证基线（回归对表，2026-11 纯地铁口径）：192 辆 / 16 线 / 494 单 / 36 分钟 / 12 异常（含动态规则告警：负载≥80 前 5 条 + 低电占比>60 共 4 条）；**`/api/alerts` 返回 15 条（12 条异常 = 3 种子 + 9 动态），动态规则已下沉后端（`services/alert_rules.py`），接口与页面同源**；牛湖→公明广场 72 分钟 / 27 站 / 1 换乘 / 收入 603.00 成本 125.10 利润 477.90；1920×929 监控页首屏完整（2026-11 布局重排为纵向流，允许滚动、禁横向溢出），数据页/仿真页仍一屏
 - 环境坑：本机 workspace-write 沙箱不可用（temp 缺失），npm/Python/Chrome 相关命令需 danger-full-access；PowerShell 不要用 `Get-Content | ConvertFrom-Json` 处理中文 UTF-8
 - 测试：`npm run test`（Vitest，248 例）/ `npm run typecheck`（tsc --noEmit）/ `npm run build`；发布用 `npm run release`（详见下方 dist 坑）
-- 后端测试：`cd backend; .venv\Scripts\python.exe -m pytest`（58 例，含前后端口径对拍与告警规则）；CI 见 `.github/workflows/ci.yml`
+- 后端测试：`cd backend; .venv\Scripts\python.exe -m pytest`（63 例，含前后端口径对拍与告警规则）；CI 见 `.github/workflows/ci.yml`
 - E2E：`npm run test:e2e`（Playwright 22 例，用系统 Chrome `channel: 'chrome'`，未开 3000 时由 webServer 自动拉起）；CI 也有 e2e job（用下载的 Chromium + `--with-deps`）
 - 离线兜底：仿真页线路/站点下拉优先用**数据源线网**（`lineInfos`），地图 SDK 不可用时仍可用（无 AK / 离线 / `file://` / CI）。`e2e/offlineFallback.spec.ts` 用 route 拦截百度验证这条
 - 离线兜底（第二层）：「智能推荐」是异步回调（百度查路），无 AK/离线时回调永远不来 → 8 秒看门狗回退本地均衡策略并 toast（`App.tsx` 的 `smartFallbackTimer`）。以前表现为"点开始仿真没反应"，CI E2E 曾因此红

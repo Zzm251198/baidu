@@ -20,7 +20,7 @@ test.describe('仿真结果导出', () => {
 
   test('跑完仿真后，点「导出 Excel」能真的下载到 xlsx', async ({ page }) => {
     await page.goto('/', { waitUntil: 'domcontentloaded' });
-    await expect(page.getByText('186 辆')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('192 辆')).toBeVisible({ timeout: 30_000 });
 
     await page.getByRole('button', { name: '仿真模拟' }).click();
 

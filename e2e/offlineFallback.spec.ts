@@ -21,7 +21,7 @@ test.describe('地图 SDK 不可用时的兜底', () => {
     await page.route(/api\.map\.baidu\.com|map\.baidu\.com|bdimg\.com/, (route) => route.abort());
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
-    await expect(page.getByText('186 辆')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('192 辆')).toBeVisible({ timeout: 30_000 });
 
     await page.getByRole('button', { name: '仿真模拟' }).click();
 
@@ -50,7 +50,7 @@ test.describe('地图 SDK 不可用时的兜底', () => {
     await page.route(/api\.map\.baidu\.com|map\.baidu\.com|bdimg\.com/, (route) => route.abort());
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
-    await expect(page.getByText('186 辆')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('192 辆')).toBeVisible({ timeout: 30_000 });
     await page.getByRole('button', { name: '仿真模拟' }).click();
 
     const selects = page.locator('select');

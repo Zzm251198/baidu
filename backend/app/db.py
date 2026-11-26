@@ -143,7 +143,10 @@ CREATE INDEX IF NOT EXISTS idx_fleet_snap_current ON fleet_snapshots(valid_to);
 
 -- 当前版本视图：查询层只看 valid_to IS NULL 的行
 CREATE VIEW IF NOT EXISTS v_fleet_current AS
-    SELECT * FROM fleet_snapshots WHERE valid_to IS NULL ORDER BY id DESC LIMIT 1;
+    SELECT * FROM fleet_snapshots
+    WHERE valid_from <= date('now')
+      AND (valid_to IS NULL OR valid_to > date('now'))
+    ORDER BY id DESC LIMIT 1;
 
 -- 每次仿真落一条，便于复盘与审计（同输入必然同输出）
 CREATE TABLE IF NOT EXISTS simulation_runs (
@@ -294,6 +297,26 @@ def _build_waybills(lines: list[dict] | None = None) -> list[tuple]:
                         hour,
                     )
                 )
+
+    # 额外运单：外部/人工导入的样本也要随种子落库，保证"新装环境 = 现有基线"
+    extra_path = DATA_DIR / "extra_waybills.json"
+    if extra_path.exists():
+        for item in json.loads(extra_path.read_text(encoding="utf-8")):
+            rows.append(
+                (
+                    item["waybillNo"],
+                    item["waybillNo"],
+                    item["lineName"],
+                    item["station"],
+                    item["month"],
+                    item["category"],
+                    item["weightTon"],
+                    item["pieceCount"],
+                    item["distanceKm"],
+                    item["durationMin"],
+                    item["hour"],
+                )
+            )
 
     return rows
 

@@ -46,9 +46,10 @@ def test_ingest_fleet_scd2_history_preserved(client):
         "dataset": "fleet", "businessDate": "2026-11-28", "rows": [snap2]})
     assert r2.status_code == 201
 
-    # 当前视图 = 最新数据集
+    # 语义（2026-11 修正）：未来生效的快照不改变"当前"——
+    # v_fleet_current 要求 valid_from <= 今天，避免提前录入篡改当前值
     fleet = client.get("/api/fleet").json()
-    assert fleet["total"] == 252 and fleet["active"] == 200
+    assert fleet["total"] == 250 and fleet["active"] == 192
 
     # 历史保留：能看到全部快照，旧版有 valid_to，新版为当前
     history = client.get("/api/fleet/history").json()

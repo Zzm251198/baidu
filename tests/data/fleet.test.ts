@@ -1,4 +1,4 @@
-// 车队与告警测试。
+﻿// 车队与告警测试。
 //
 // 这一层专门防一类事故：同一屏出现两个口径。
 // 历史问题：卡片写"活跃小车 1,286 辆"、右侧面板写"在线设备总数 248 台"。
@@ -19,7 +19,7 @@ describe('车池元数据自洽', () => {
   it('fleetSize 声明值必须等于 agvs 实际条数', () => {
     // 这两个数字分开维护过，容易只改一个
     expect(POOL.fleetSize).toBe(POOL.agvs.length);
-    expect(POOL.fleetSize).toBe(248);
+    expect(POOL.fleetSize).toBe(250);
   });
 
   it('车辆 id 唯一', () => {
@@ -39,19 +39,19 @@ describe('车池元数据自洽', () => {
   });
 });
 
-describe('车队快照：248 台在线，其中 186 台在任务', () => {
+describe('车队快照：250 台在线，其中 192 台在任务', () => {
   const fleet = buildFleetSnapshot();
 
   it('总数 = 248（"在线设备总数"，对应卡片副标题）', () => {
-    expect(fleet.total).toBe(248);
+    expect(fleet.total).toBe(250);
   });
 
   it('在任务 = 186（"活跃运输小车"，对应卡片主数字）', () => {
-    expect(fleet.active).toBe(186);
+    expect(fleet.active).toBe(192);
   });
 
   it('三种状态互斥且加起来等于总数', () => {
-    expect(fleet.idle).toBe(37);
+    expect(fleet.idle).toBe(33);
     expect(fleet.charging).toBe(25);
     expect(fleet.active + fleet.idle + fleet.charging).toBe(fleet.total);
   });
@@ -59,7 +59,7 @@ describe('车队快照：248 台在线，其中 186 台在任务', () => {
   it('低电量台数按阈值独立统计（可与其他状态重叠）', () => {
     const expected = POOL.agvs.filter((a) => a.battery <= POOL.lowBatteryThreshold).length;
     expect(fleet.lowBattery).toBe(expected);
-    expect(fleet.lowBattery).toBe(25);
+    expect(fleet.lowBattery).toBe(22);
   });
 
   it('电量三段百分比相加正好 100（不允许出现 99 或 101）', () => {

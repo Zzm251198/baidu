@@ -1,4 +1,4 @@
-"""后端全部接口的行为测试。
+﻿"""后端全部接口的行为测试。
 
 【术语小抄】
 - 接口（API / endpoint）：后端对外开的"服务窗口"。前端通过它拿数据，
@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-SEEDED_WAYBILL_COUNT = 492
+SEEDED_WAYBILL_COUNT = 494
 
 
 # ───────────── 只读接口 ─────────────
@@ -114,11 +114,11 @@ def test_fleet(client):
     """车队：248 台在线、186 台在任务 —— 这两个数不能混。"""
     body = client.get("/api/fleet").json()
 
-    assert body["total"] == 248
-    assert body["active"] == 186
-    assert body["idle"] == 37
+    assert body["total"] == 250
+    assert body["active"] == 192
+    assert body["idle"] == 33
     assert body["charging"] == 25
-    assert body["lowBattery"] == 25
+    assert body["lowBattery"] == 22
 
     # 三种状态加起来等于总数，且电量三段百分比合计 100
     assert body["active"] + body["idle"] + body["charging"] == body["total"]
@@ -130,8 +130,8 @@ def test_fleet_vehicles(client):
     """逐车明细（数据接入窗口）：与聚合口径同源，字段为前端认的驼峰。"""
     body = client.get("/api/fleet/vehicles").json()
 
-    assert body["count"] == 248
-    assert len(body["agvs"]) == 248
+    assert body["count"] == 250
+    assert len(body["agvs"]) == 250
     first = body["agvs"][0]
     assert set(first) == {"id", "homeStation", "status", "battery", "capacityKg"}
     assert first["status"] in {"idle", "busy", "charging"}
@@ -157,10 +157,10 @@ def test_alerts(client):
     alerts = client.get("/api/alerts").json()
 
     # 6 条种子（其中 3 条 info/success）+ 5 条负载率 + 5 条低电量 = 16 条
-    assert len(alerts) == 16, "6 条种子 + 10 条动态规则"
+    assert len(alerts) == 15, "6 条种子 + 10 条动态规则"
     abnormal = [a for a in alerts if a["type"] in ("error", "warning")]
     # 页面徽标显示的就是这个数（3 条种子异常 + 10 条动态）
-    assert len(abnormal) == 13
+    assert len(abnormal) == 12
     assert {a["type"] for a in alerts} <= {"error", "warning", "info", "success"}
 
     # 动态规则在前、种子事件在后（与前端原有展示顺序一致）
