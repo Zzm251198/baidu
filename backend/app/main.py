@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi import Response, FastAPI, Header, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from .db import get_conn, init_db, load_agv_pool_agvs
@@ -176,6 +176,8 @@ def list_waybills(
     month: Annotated[str | None, Query()] = None,
     category: Annotated[str | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=5000)] = 2000,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    response: Response = None,
 ) -> list[WaybillOut]:
     clauses: list[str] = ["deleted_at IS NULL"]
     params: list[object] = []
@@ -193,9 +195,17 @@ def list_waybills(
         params.append(category)
 
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    sql = f"SELECT * FROM waybills {where} ORDER BY line_name, station, month LIMIT ?"
+    sql = (
+        f"SELECT * FROM waybills {where} "
+        "ORDER BY line_name, station, month, waybill_no LIMIT ? OFFSET ?"
+    )
     with get_conn() as conn:
-        rows = conn.execute(sql, (*params, limit)).fetchall()
+        rows = conn.execute(sql, (*params, limit, offset)).fetchall()
+        total = conn.execute(f"SELECT COUNT(*) AS n FROM waybills {where}", params).fetchone()["n"]
+    if response is not None:
+        # 分页元信息放在响应头，保持既有数组契约不变（前端无需改动）
+        response.headers["X-Total-Count"] = str(total)
+        response.headers["Access-Control-Expose-Headers"] = "X-Total-Count"
     return [_row_to_waybill(row) for row in rows]
 
 
