@@ -347,6 +347,68 @@ def _migrate(conn) -> None:
                  row["low_battery"], row["charging"], row["battery"]),
             )
 
+    # 3. 站点主数据 + waybills 外键（2026-11：从"自由文本"升级为可校验引用）
+    _ensure_station_master(conn)
+    _ensure_waybills_fk(conn)
+
+
+def _ensure_station_master(conn) -> None:
+    """站点主数据表：waybills.station 的外键目标；跨线同名站标记为换乘站。"""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS station (name TEXT PRIMARY KEY, is_transfer INTEGER NOT NULL DEFAULT 0)"
+    )
+    counter: dict[str, int] = {}
+    for line in load_line_definitions():
+        for name in line["stations"]:
+            counter[name] = counter.get(name, 0) + 1
+    if counter:
+        conn.executemany(
+            """INSERT INTO station(name, is_transfer) VALUES (?, ?)
+               ON CONFLICT(name) DO UPDATE SET is_transfer = excluded.is_transfer""",
+            [(name, 1 if count > 1 else 0) for name, count in counter.items()],
+        )
+
+
+def _ensure_waybills_fk(conn) -> None:
+    """给 waybills 补外键与 CHECK（SQLite 不支持 ADD CONSTRAINT → 重建表，幂等）。
+
+    重建前已保证数据干净（线路/站点都在主数据里）；若历史上存在脏行，
+    INSERT 会被外键拒绝，迁移直接失败——这正是我们要的"宁可报错也不带病运行"。
+    """
+    if conn.execute("PRAGMA foreign_key_list(waybills)").fetchall():
+        return
+
+    conn.execute(
+        """CREATE TABLE waybills_fk (
+            id           TEXT PRIMARY KEY,
+            waybill_no   TEXT NOT NULL UNIQUE,
+            line_name    TEXT NOT NULL REFERENCES lines(name),
+            station      TEXT NOT NULL REFERENCES station(name),
+            month        TEXT NOT NULL,
+            category     TEXT NOT NULL,
+            weight_ton   REAL NOT NULL CHECK (weight_ton > 0),
+            piece_count  INTEGER NOT NULL CHECK (piece_count >= 0),
+            distance_km  REAL NOT NULL CHECK (distance_km >= 0),
+            duration_min INTEGER NOT NULL CHECK (duration_min >= 0),
+            hour         INTEGER NOT NULL CHECK (hour BETWEEN 0 AND 23),
+            business_date TEXT,
+            ingested_at   TEXT
+        )"""
+    )
+    conn.execute(
+        """INSERT INTO waybills_fk
+           (id, waybill_no, line_name, station, month, category, weight_ton, piece_count,
+            distance_km, duration_min, hour, business_date, ingested_at)
+           SELECT id, waybill_no, line_name, station, month, category, weight_ton, piece_count,
+                  distance_km, duration_min, hour, business_date, ingested_at
+           FROM waybills"""
+    )
+    conn.execute("DROP TABLE waybills")
+    conn.execute("ALTER TABLE waybills_fk RENAME TO waybills")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_waybills_line ON waybills(line_name)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_waybills_month ON waybills(month)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_waybills_station ON waybills(station)")
+
 
 def init_db(force: bool = False) -> None:
     """建表 + 首次写入种子数据（库已存在则不重复灌）。"""

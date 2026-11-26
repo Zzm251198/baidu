@@ -208,9 +208,23 @@ def get_waybill(waybill_no: str) -> WaybillOut:
     return _row_to_waybill(row)
 
 
+def _assert_line_station(conn, line_name: str, station: str) -> None:
+    """入库前校验（外键的友好前置）：线路必须存在，站点必须属于该线路。
+
+    外键能挡住脏数据，但报错是 SQLite 原文（FOREIGN KEY constraint failed），
+    对调用方没信息量。这里先给出 422 + 具体原因。
+    """
+    row = conn.execute("SELECT stations FROM lines WHERE name = ?", (line_name,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=422, detail=f"线路不存在：{line_name}")
+    if station not in json.loads(row["stations"]):
+        raise HTTPException(status_code=422, detail=f"站点「{station}」不属于线路「{line_name}」")
+
+
 @app.post("/api/waybills", response_model=WaybillOut, status_code=201)
 def create_waybill(payload: WaybillCreate) -> WaybillOut:
     with get_conn() as conn:
+        _assert_line_station(conn, payload.lineName, payload.station)
         exists = conn.execute("SELECT 1 FROM waybills WHERE waybill_no = ?", (payload.waybillNo,)).fetchone()
         if exists:
             raise HTTPException(status_code=409, detail="运单号已存在")
@@ -257,6 +271,12 @@ def update_waybill(waybill_no: str, payload: WaybillUpdate) -> WaybillOut:
     values = list(fields.values())
 
     with get_conn() as conn:
+        if "station" in fields:
+            # 只改站时也要保证站点存在于主数据（线路归属由现有行的 line_name 决定）
+            current = conn.execute("SELECT line_name FROM waybills WHERE waybill_no = ?", (waybill_no,)).fetchone()
+            if current is None:
+                raise HTTPException(status_code=404, detail="运单不存在")
+            _assert_line_station(conn, current["line_name"], fields["station"])
         cursor = conn.execute(
             f"UPDATE waybills SET {assignments} WHERE waybill_no = ?", (*values, waybill_no)
         )
@@ -344,6 +364,8 @@ def ingest_dataset(payload: IngestRequest) -> IngestOut:
         note = ""
 
         if payload.dataset == "waybills":
+            invalid = 0
+            last_reason = ""
             for r in rows:
                 missing = _WAYBILL_REQUIRED - r.keys()
                 if missing:
@@ -352,6 +374,14 @@ def ingest_dataset(payload: IngestRequest) -> IngestOut:
                 dup = conn.execute("SELECT 1 FROM waybills WHERE waybill_no = ?", (r["waybillNo"],)).fetchone()
                 if dup:
                     skipped += 1
+                    continue
+                try:
+                    _assert_line_station(conn, r["lineName"], r["station"])
+                except HTTPException as exc:
+                    # 入库校验：线路/站点不在主数据里 → 不进库，计入跳过并记原因
+                    skipped += 1
+                    invalid += 1
+                    last_reason = str(exc.detail)
                     continue
                 conn.execute(
                     """INSERT INTO waybills
@@ -367,6 +397,8 @@ def ingest_dataset(payload: IngestRequest) -> IngestOut:
                 )
                 inserted += 1
             note = "运单只增不覆盖：新单入库，重复运单号跳过"
+            if invalid:
+                note += f"；校验不通过 {invalid} 行（最近原因：{last_reason}）"
 
         elif payload.dataset == "fleet":
             if not rows:
