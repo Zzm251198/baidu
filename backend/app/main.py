@@ -445,6 +445,29 @@ def stats_line_load() -> list[dict]:
     return sorted(result, key=lambda item: item["rate"], reverse=True)
 
 
+@app.get("/api/stats/hourly-trend")
+def stats_hourly_trend() -> dict:
+    """24 小时 × 品类的货量趋势（后端聚合）。
+
+    返回扁平行，前端按需透视；合计等于全部有效运单重量，便于对账。
+    """
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT hour, category, ROUND(SUM(weight_ton), 1) AS weight
+               FROM waybills WHERE deleted_at IS NULL
+               GROUP BY hour, category ORDER BY hour, category"""
+        ).fetchall()
+    points = [
+        {"hour": int(r["hour"]), "category": r["category"], "weightTon": float(r["weight"] or 0)}
+        for r in rows
+    ]
+    return {
+        "points": points,
+        "totalTon": round(sum(p["weightTon"] for p in points), 1),
+        "hours": 24,
+    }
+
+
 @app.get("/api/fleet", response_model=FleetOut)
 def get_fleet() -> FleetOut:
     """车队聚合：优先读快照当前版（数据集接收后的最新版本），老库无快照回退旧表。"""

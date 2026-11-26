@@ -17,3 +17,15 @@ def test_line_load_matches_known_baseline(client):
     # 不写死 89：后端种子与前端 mock 的重量口径差约 1%，锚点用"自洽"而非魔数
     assert branch["rate"] == min(999, round(branch["loadTon"] / 1080 * 100))
     assert 80 <= branch["rate"] <= 95, "支线负载率应处于高负载区间"
+
+
+def test_hourly_trend_shape_and_totals(client):
+    body = client.get("/api/stats/hourly-trend").json()
+    points = body["points"]
+    assert body["hours"] == 24
+    assert points, "必须有数据点"
+    assert all(0 <= p["hour"] <= 23 for p in points)
+    assert all(p["weightTon"] > 0 for p in points)
+    # 合计与全量运单重量一致（同口径自洽）
+    total = client.get("/api/stats/line-load").json()
+    assert abs(body["totalTon"] - round(sum(r["loadTon"] for r in total), 1)) < 1.0
