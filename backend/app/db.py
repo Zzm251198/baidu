@@ -250,6 +250,8 @@ def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # 迁移要重建表，SQLite 会用临时文件；本机 TEMP 不可写时直接炸，改走内存
+    conn.execute("PRAGMA temp_store = MEMORY")
     return conn
 
 
@@ -336,6 +338,24 @@ def _migrate(conn) -> None:
     if "deleted_at" not in wb_cols:
         # 软删除：行保留、列表默认过滤，历史与审计都不丢
         conn.execute("ALTER TABLE waybills ADD COLUMN deleted_at TEXT")
+    # 状态机：状态列 + 流转表（append-only）。存量数据视为已交付
+    if "status" not in wb_cols:
+        conn.execute("ALTER TABLE waybills ADD COLUMN status TEXT NOT NULL DEFAULT 'created'")
+        conn.execute("UPDATE waybills SET status = 'delivered'")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS waybill_transition (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            waybill_no TEXT NOT NULL,
+            from_status TEXT,
+            to_status  TEXT NOT NULL,
+            at         TEXT NOT NULL,
+            actor      TEXT,
+            note       TEXT
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_wb_transition ON waybill_transition(waybill_no, id)")
+    # 种子数据（ingested_at 为空）视为历史单，状态置为已交付
+    conn.execute("UPDATE waybills SET status = 'delivered' WHERE ingested_at IS NULL AND status = 'created'")
 
     old_fleet = conn.execute("SELECT COUNT(*) AS n FROM fleet").fetchone()["n"]
     snap_count = conn.execute("SELECT COUNT(*) AS n FROM fleet_snapshots").fetchone()["n"]
@@ -424,15 +444,16 @@ def _ensure_waybills_fk(conn) -> None:
             hour         INTEGER NOT NULL CHECK (hour BETWEEN 0 AND 23),
             business_date TEXT,
             ingested_at   TEXT,
-            deleted_at    TEXT
+            deleted_at    TEXT,
+            status        TEXT NOT NULL DEFAULT 'created'
         )"""
     )
     conn.execute(
         """INSERT INTO waybills_fk
            (id, waybill_no, line_name, station, month, category, weight_ton, piece_count,
-            distance_km, duration_min, hour, business_date, ingested_at, deleted_at)
+            distance_km, duration_min, hour, business_date, ingested_at, deleted_at, status)
            SELECT id, waybill_no, line_name, station, month, category, weight_ton, piece_count,
-                  distance_km, duration_min, hour, business_date, ingested_at, deleted_at
+                  distance_km, duration_min, hour, business_date, ingested_at, deleted_at, status
            FROM waybills"""
     )
     conn.execute("DROP TABLE waybills")

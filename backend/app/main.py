@@ -349,6 +349,61 @@ def waybill_history(waybill_no: str) -> list[dict]:
     ]
 
 
+WAYBILL_TRANSITIONS = {
+    "created": {"allocated", "cancelled"},
+    "allocated": {"in_transit", "cancelled"},
+    "in_transit": {"delivered", "cancelled"},
+    "delivered": set(),
+    "cancelled": set(),
+}
+
+
+@app.post("/api/waybills/{waybill_no}/transition")
+def transition_waybill(waybill_no: str, payload: dict) -> dict:
+    """运单状态流转（受控）：非法流转返回 409，每次流转写一条 append-only 记录。"""
+    to_status = str(payload.get("to") or "").strip()
+    note = str(payload.get("note") or "")
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT status FROM waybills WHERE waybill_no = ? AND deleted_at IS NULL", (waybill_no,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="运单不存在")
+        from_status = row["status"]
+        if to_status not in WAYBILL_TRANSITIONS.get(from_status, set()):
+            raise HTTPException(status_code=409, detail=f"非法流转：{from_status} → {to_status}")
+        at = datetime.now().isoformat(timespec="seconds")
+        conn.execute(
+            "INSERT INTO waybill_transition (waybill_no, from_status, to_status, at, actor, note) VALUES (?, ?, ?, ?, ?, ?)",
+            (waybill_no, from_status, to_status, at, "api", note),
+        )
+        conn.execute("UPDATE waybills SET status = ? WHERE waybill_no = ?", (to_status, waybill_no))
+    return {"waybillNo": waybill_no, "from": from_status, "to": to_status, "at": at}
+
+
+@app.get("/api/waybills/{waybill_no}/transitions")
+def list_transitions(waybill_no: str) -> dict:
+    """运单状态与完整流转历史（倒序）。"""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT status FROM waybills WHERE waybill_no = ? AND deleted_at IS NULL", (waybill_no,)
+        ).fetchone()
+        rows = conn.execute(
+            "SELECT from_status, to_status, at, actor, note FROM waybill_transition WHERE waybill_no = ? ORDER BY id DESC",
+            (waybill_no,),
+        ).fetchall()
+    if row is None:
+        raise HTTPException(status_code=404, detail="运单不存在")
+    return {
+        "waybillNo": waybill_no,
+        "status": row["status"],
+        "transitions": [
+            {"from": r["from_status"], "to": r["to_status"], "at": r["at"], "actor": r["actor"], "note": r["note"]}
+            for r in rows
+        ],
+    }
+
+
 @app.get("/api/fleet", response_model=FleetOut)
 def get_fleet() -> FleetOut:
     """车队聚合：优先读快照当前版（数据集接收后的最新版本），老库无快照回退旧表。"""
