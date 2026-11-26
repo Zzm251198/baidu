@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .db_dialect import POSTGRES, resolve_backend
+
 import json
 import random
 import sqlite3
@@ -245,7 +247,17 @@ def build_fleet_seed() -> tuple:
     return (total, active, idle, low_battery, charging, battery)
 
 
-def connect() -> sqlite3.Connection:
+def connect():
+    """连接工厂：按 DATABASE_URL 选择后端（默认 SQLite）。
+
+    PG 后端目前是骨架（连接可用、schema 待 P1），因此默认仍走 SQLite，
+    不会影响现有 77 例测试与本地演示。
+    """
+    if resolve_backend() == POSTGRES:
+        from . import db_pg
+
+        return db_pg.connect()
+
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
