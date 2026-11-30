@@ -27,10 +27,50 @@
     "fleet_snapshots": {
      "description": "车队 SCD-2 快照——历史任意时点可回看"
     }
+   },
+   "queries": {
+    "演示：运单总数": {
+     "sql": "SELECT COUNT(*) AS 运单总数 FROM waybills WHERE deleted_at IS NULL"
+    },
+    "演示：线路货运排行": {
+     "sql": "SELECT line_name AS 线路, COUNT(*) AS 运单数, ROUND(SUM(weight_ton),1) AS 总吨位 FROM waybills WHERE deleted_at IS NULL GROUP BY line_name ORDER BY 总吨位 DESC"
+    },
+    "演示：车站发货Top10": {
+     "sql": "SELECT station AS 车站, COUNT(*) AS 运单数, ROUND(SUM(weight_ton),1) AS 总吨位 FROM waybills WHERE deleted_at IS NULL GROUP BY station ORDER BY 总吨位 DESC LIMIT 10"
+    },
+    "演示：品类结构": {
+     "sql": "SELECT category AS 品类, COUNT(*) AS 运单数, ROUND(SUM(weight_ton),1) AS 总吨位 FROM waybills WHERE deleted_at IS NULL GROUP BY category ORDER BY 总吨位 DESC"
+    },
+    "演示：仿真利润Top5": {
+     "sql": "SELECT id, created_at AS 时间, origin AS 起点, destination AS 终点, ROUND(profit,2) AS 利润 FROM simulation_runs ORDER BY profit DESC LIMIT 5"
+    },
+    "演示：车队快照历史": {
+     "sql": "SELECT valid_from AS 生效日, valid_to AS 失效日, total AS 总数, active AS 在运, idle AS 待命, charging AS 充电 FROM fleet_snapshots ORDER BY id"
+    }
    }
   }
  },
  "extra_css_urls": [
   "/custom.css"
- ]
+ ],
+ "queries": {
+  "演示：运单总数": {
+   "sql": "SELECT COUNT(*) AS 运单总数 FROM waybills WHERE deleted_at IS NULL"
+  },
+  "演示：线路货运排行": {
+   "sql": "SELECT line_name AS 线路, COUNT(*) AS 运单数, ROUND(SUM(weight_ton),1) AS 总吨位 FROM waybills WHERE deleted_at IS NULL GROUP BY line_name ORDER BY 总吨位 DESC"
+  },
+  "演示：车站发货Top10": {
+   "sql": "SELECT station AS 车站, COUNT(*) AS 运单数, ROUND(SUM(weight_ton),1) AS 总吨位 FROM waybills WHERE deleted_at IS NULL GROUP BY station ORDER BY 总吨位 DESC LIMIT 10"
+  },
+  "演示：品类结构": {
+   "sql": "SELECT category AS 品类, COUNT(*) AS 运单数, ROUND(SUM(weight_ton),1) AS 总吨位 FROM waybills WHERE deleted_at IS NULL GROUP BY category ORDER BY 总吨位 DESC"
+  },
+  "演示：仿真利润Top5": {
+   "sql": "SELECT id, created_at AS 时间, origin AS 起点, destination AS 终点, ROUND(profit,2) AS 利润 FROM simulation_runs ORDER BY profit DESC LIMIT 5"
+  },
+  "演示：车队快照历史": {
+   "sql": "SELECT valid_from AS 生效日, valid_to AS 失效日, total AS 总数, active AS 在运, idle AS 待命, charging AS 充电 FROM fleet_snapshots ORDER BY id"
+  }
+ }
 }
