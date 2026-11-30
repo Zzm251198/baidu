@@ -233,6 +233,45 @@ function buildTrainPlan(routeSummary, startTime) {
   });
 }
 
+// ── AGV 不上车口径（与后端 simulation.py 同公式，对拍逐位一致）──
+// 停站作业窗：出/入各占 DWELL，恰好填满换乘缓冲 4 分 = 出窗 2 + 入窗 2
+const DWELL_MIN = 2;
+
+function timeToMinutes(text) {
+  const [h = 0, m = 0] = String(text || '0:0').split(':').map((x) => Number.parseInt(x, 10) || 0);
+  return h * 60 + m;
+}
+
+function fmtHM(min) {
+  return `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+}
+
+function nodeWindows(index, totalNodes, trainPlan) {
+  const last = Math.max(0, trainPlan.length - 1);
+  if (index === 0) {
+    const dep = trainPlan[0] ? timeToMinutes(trainPlan[0].departureTime) : 600;
+    return [{ arrive: dep - DWELL_MIN, depart: dep, trainId: trainPlan[0]?.trainId || '' }, null];
+  }
+  if (index === totalNodes - 1 && totalNodes > 1) {
+    const arr = trainPlan[last] ? timeToMinutes(trainPlan[last].arrivalTime) : 600;
+    return [{ arrive: arr, depart: arr + DWELL_MIN, trainId: trainPlan[last]?.trainId || '' }, null];
+  }
+  const segOut = trainPlan[Math.min(index - 1, last)] || {};
+  const segIn = trainPlan[Math.min(index, last)] || {};
+  const arr = segOut.arrivalTime ? timeToMinutes(segOut.arrivalTime) : 600;
+  const dep = segIn.departureTime ? timeToMinutes(segIn.departureTime) : arr + DWELL_MIN * 2;
+  return [
+    { arrive: dep - DWELL_MIN, depart: dep, trainId: segIn.trainId || '' },
+    { arrive: arr, depart: arr + DWELL_MIN, trainId: segOut.trainId || '' }
+  ];
+}
+
+// 货位号：前段（段0）1-4、后段（段>=1）5-8；一位一门（doorNo = slotNo）
+function slotForSegment(segIndex, seedText) {
+  const base = segIndex <= 0 ? 1 : 5;
+  return base + (hashString(seedText) % 4);
+}
+
 function buildAgvPlan(routeSummary, trainPlan, input) {
   const cargoWeightKg = toNumber(input.cargoWeightKg ?? input.cargoWeight ?? input.weight, 0);
   const transferStations = routeSummary.transferStations || [];
@@ -240,35 +279,63 @@ function buildAgvPlan(routeSummary, trainPlan, input) {
     {
       station: routeSummary.originStationName,
       role: '起点 AGV',
-      action: '接货、牵引货箱进入列车、车厢内解挂',
+      action: '接货 → 送至货位对应车门 → 车门外叉入（AGV 不进入车厢）',
       trainId: trainPlan[0]?.trainId || '',
       time: trainPlan[0]?.departureTime || activeConfigs.trainSchedule.defaultStartTime
     },
     ...transferStations.map((station, index) => ({
       station,
       role: '中转 AGV',
-      action: '换乘站接驳、换挂、送入下一趟列车',
+      action: '车门叉出 → 经换乘通道 → 在另一列车车门叉入（同一台车，货不落地）',
       trainId: trainPlan[index + 1]?.trainId || trainPlan[index]?.trainId || '',
       time: trainPlan[index]?.arrivalTime || activeConfigs.trainSchedule.defaultStartTime
     })),
     {
       station: routeSummary.destinationStationName,
       role: '终点 AGV',
-      action: '进入车厢挂接货箱、牵引出站',
+      action: '车门叉出 → 送至卸货点',
       trainId: trainPlan[trainPlan.length - 1]?.trainId || '',
       time: trainPlan[trainPlan.length - 1]?.arrivalTime || activeConfigs.trainSchedule.defaultStartTime
     }
   ];
 
   const allocate = createAgvAllocator(nodes.map((node) => node.station));
+  const orderSeedBase = `${routeSummary.originStationName}-${routeSummary.destinationStationName}-${routeSummary.totalStationCount}-${input.cargoWeightKg || input.cargoWeight || 0}`;
 
-  return nodes.map((node, index) => ({
-    nodeId: `AGV-NODE-${index + 1}`,
-    ...allocate.take(node.station, node.role, index + 1, cargoWeightKg),
-    action: node.action,
-    bindTrain: node.trainId,
-    operationTime: node.time
-  }));
+  return nodes.map((node, index) => {
+    const allocation = allocate.take(node.station, node.role, index + 1, cargoWeightKg);
+    const [win, winOut] = nodeWindows(index, nodes.length, trainPlan);
+    const segIndex = index === 0 ? 0 : Math.min(index, Math.max(0, trainPlan.length - 1));
+    const seedText = `${orderSeedBase}-${index}`;
+    const slotNo = slotForSegment(segIndex, seedText);
+    const slotNoOut = winOut ? slotForSegment(Math.max(0, segIndex - 1), `${seedText}-out`) : null;
+
+    const entry = {
+      nodeId: `AGV-NODE-${index + 1}`,
+      ...allocation,
+      action: node.action,
+      bindTrain: node.trainId,
+      operationTime: node.time,
+      // 货位/车门：一位一门。slotNo = 装车（或卸车）对准的货位；换乘出侧见 slotNoOut
+      slotNo,
+      doorNo: slotNo,
+      // 四时刻（AGV 全程在站台）：start 就位 → opStart 叉入开始 → opEnd 完成 → end 离开车门
+      start: addMinutes(fmtHM(win.arrive), -1),
+      opStart: addMinutes(fmtHM(win.arrive), DWELL_MIN >> 1 || 1),
+      opEnd: addMinutes(fmtHM(win.arrive), DWELL_MIN),
+      end: addMinutes(fmtHM(win.depart), 1),
+      // 该节点作业对准的列车停靠窗（验收断言 2 的判定依据）
+      stopWindow: { arrive: fmtHM(win.arrive), depart: fmtHM(win.depart), trainId: win.trainId }
+    };
+    if (winOut) {
+      entry.stopWindowOut = { arrive: fmtHM(winOut.arrive), depart: fmtHM(winOut.depart), trainId: winOut.trainId };
+      entry.outOpStart = addMinutes(fmtHM(winOut.arrive), DWELL_MIN >> 1 || 1);
+      entry.outOpEnd = addMinutes(fmtHM(winOut.arrive), DWELL_MIN);
+      entry.slotNoOut = slotNoOut;
+      entry.doorNoOut = slotNoOut;
+    }
+    return entry;
+  });
 }
 
 function buildOperationRows(routeSummary, trainPlan, agvPlan, input) {
@@ -280,7 +347,7 @@ function buildOperationRows(routeSummary, trainPlan, agvPlan, input) {
     const nextTrain = trainPlan[Math.min(index + 1, Math.max(0, trainPlan.length - 1))] || relatedTrain;
     // 上/下车站点 = 该节点服务的列车段实际站点（此前中转节点两列都填 AGV 所在站，
     // 出现"上车=下车"的废话信息；以列车段为准，信息才有增量）
-    // 终端节点例外：货已到站，没有"上车"这回事。沿用列车段会与「中转换挂」行
+    // 终端节点例外：货已到站，没有"装车"这回事。沿用列车段会与「换乘接驳」行
     // 完全重复（同站、同时刻），看起来像复制粘贴 bug。
     const isTerminal = index === agvPlan.length - 1 && agvPlan.length > 1;
     const boardingStop = isTerminal ? '—' : relatedTrain.boardingStation || routeSummary.originStationName;
@@ -292,7 +359,7 @@ function buildOperationRows(routeSummary, trainPlan, agvPlan, input) {
       orderId: `ORD-${String(hashString(`${orderSeed}-${index}`) % 100000).padStart(5, '0')}`,
       orderType,
       agvId: plan.agvId,
-      flightSegment: index === 0 ? '始发接驳' : index === agvPlan.length - 1 ? '终端出站' : `中转换挂 ${index}`,
+      flightSegment: index === 0 ? '始发接驳' : index === agvPlan.length - 1 ? '终端出站' : `换乘接驳 ${index}`,
       bindTrain: plan.bindTrain || relatedTrain.trainId || nextTrain.trainId || '待绑定',
       boardingStop,
       boardingTime: isTerminal ? '—' : relatedTrain.departureTime || plan.operationTime,

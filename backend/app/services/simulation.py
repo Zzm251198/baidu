@@ -238,6 +238,44 @@ def _build_train_plan(route: dict, start_time: str) -> list[dict]:
     return plan
 
 
+def _time_to_minutes(text: str) -> int:
+    parts = str(text or "0:0").split(":")
+    return (int(parts[0]) if parts[0].isdigit() else 0) * 60 + (int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0)
+
+
+# 停站作业窗（分钟）：出/入各占 DWELL，恰好填满换乘缓冲（transferBuffer 4 分 = 出窗 2 + 入窗 2）。
+# AGV 全程在站台：装/卸都发生在列车停站窗内，货叉穿门洞，车不进车厢。
+_DWELL_MIN = 2
+
+
+def _node_windows(index: int, total_nodes: int, train_plan: list[dict]):
+    """返回 (主窗, 出侧窗)。主窗 = 该节点作业对准的列车停靠窗；
+    中转节点另有出侧窗（从上一列车叉出的到达窗）。窗 = (arrive, depart, trainId) 分钟。"""
+    last = max(0, len(train_plan) - 1)
+    if index == 0:
+        dep = _time_to_minutes(train_plan[0]["departureTime"]) if train_plan else 600
+        tid = train_plan[0]["trainId"] if train_plan else ""
+        return (dep - _DWELL_MIN, dep, tid), None
+    if index == total_nodes - 1 and total_nodes > 1:
+        arr = _time_to_minutes(train_plan[last]["arrivalTime"]) if train_plan else 600
+        tid = train_plan[last]["trainId"] if train_plan else ""
+        return (arr, arr + _DWELL_MIN, tid), None
+    # 中转节点 i：出侧 = 第 i 段到达窗；主窗（入侧）= 第 i+1 段发车窗
+    seg_out = train_plan[min(index - 1, last)] if train_plan else {}
+    seg_in = train_plan[min(index, last)] if train_plan else {}
+    arr = _time_to_minutes(seg_out.get("arrivalTime")) if seg_out else 600
+    dep = _time_to_minutes(seg_in.get("departureTime")) if seg_in else arr + 2 * _DWELL_MIN
+    win_out = (arr, arr + _DWELL_MIN, seg_out.get("trainId", "")) if seg_out else None
+    return (dep - _DWELL_MIN, dep, seg_in.get("trainId", "")), win_out
+
+
+def _slot_for_segment(seg_index: int, seed_text: str) -> int:
+    """货位号：前段（段0）1-4、后段（段>=1）5-8；一位一门（doorNo = slotNo）。
+    同一运单同一节点确定性分配（受理时预占口径的可复现实现）。"""
+    base = 1 if seg_index <= 0 else 5
+    return base + _hash_string(seed_text) % 4
+
+
 def _build_agv_plan(route: dict, train_plan: list[dict], order: dict, create_allocator=None) -> list[dict]:
     """编排 AGV 作业节点。create_allocator 可注入替换派车策略（算法插点），
     不传则用基线的「就近匹配」策略——对外行为不变。"""
@@ -249,7 +287,7 @@ def _build_agv_plan(route: dict, train_plan: list[dict], order: dict, create_all
         {
             "station": route["originStationName"],
             "role": "起点 AGV",
-            "action": "接货、牵引货箱进入列车、车厢内解挂",
+            "action": "接货 → 送至货位对应车门 → 车门外叉入（AGV 不进入车厢）",
             "trainId": train_plan[0]["trainId"] if train_plan else "",
             "time": train_plan[0]["departureTime"] if train_plan else schedule["defaultStartTime"],
         }
@@ -260,7 +298,7 @@ def _build_agv_plan(route: dict, train_plan: list[dict], order: dict, create_all
             {
                 "station": station,
                 "role": "中转 AGV",
-                "action": "换乘站接驳、换挂、送入下一趟列车",
+                "action": "车门叉出 → 经换乘通道 → 在另一列车车门叉入（同一台车，货不落地）",
                 "trainId": (
                     train_plan[index + 1]["trainId"]
                     if index + 1 < len(train_plan)
@@ -274,7 +312,7 @@ def _build_agv_plan(route: dict, train_plan: list[dict], order: dict, create_all
         {
             "station": route["destinationStationName"],
             "role": "终点 AGV",
-            "action": "进入车厢挂接货箱、牵引出站",
+            "action": "车门叉出 → 送至卸货点",
             "trainId": train_plan[-1]["trainId"] if train_plan else "",
             "time": train_plan[-1]["arrivalTime"] if train_plan else schedule["defaultStartTime"],
         }
@@ -286,15 +324,52 @@ def _build_agv_plan(route: dict, train_plan: list[dict], order: dict, create_all
     plan: list[dict] = []
     for index, node in enumerate(nodes):
         allocation = take(node["station"], node["role"], index + 1, cargo_weight)
-        plan.append(
-            {
-                "nodeId": f"AGV-NODE-{index + 1}",
-                **allocation,
-                "action": node["action"],
-                "bindTrain": node["trainId"],
-                "operationTime": node["time"],
-            }
+        total_nodes = len(nodes)
+        win, win_out = _node_windows(index, total_nodes, train_plan)
+        # 作业段：节点 0 → 段 0（装）；中转 i → 段 i（入侧）；终点 → 末段（卸）
+        seg_index = 0 if index == 0 else min(index, max(0, len(train_plan) - 1))
+        seed_text = (
+            f"{route['originStationName']}-{route['destinationStationName']}-"
+            f"{int(route.get('totalStationCount') or 0)}-{order.get('cargoWeightKg') or 0}-{index}"
         )
+        slot_no = _slot_for_segment(seg_index, seed_text)
+        slot_out = None
+        if win_out is not None:
+            slot_out = _slot_for_segment(max(0, seg_index - 1), seed_text + "-out")
+
+        node_entry = {
+            "nodeId": f"AGV-NODE-{index + 1}",
+            **allocation,
+            "action": node["action"],
+            "bindTrain": node["trainId"],
+            "operationTime": node["time"],
+            # 货位/车门：一位一门。slotNo = 该节点装车（或卸车）所对准的货位；
+            # 换乘节点的出侧（上一列车）货位见 slotNoOut
+            "slotNo": slot_no,
+            "doorNo": slot_no,
+            # 四时刻（AGV 全程在站台）：start 就位 → opStart 叉入/叉出开始 → opEnd 完成 → end 离开车门
+            "start": _add_minutes(win[0] and f"{win[0] // 60:02d}:{win[0] % 60:02d}", -1),
+            "opStart": _add_minutes(f"{win[0] // 60:02d}:{win[0] % 60:02d}", _DWELL_MIN // 2 or 1),
+            "opEnd": _add_minutes(f"{win[0] // 60:02d}:{win[0] % 60:02d}", _DWELL_MIN),
+            "end": _add_minutes(f"{win[1] // 60:02d}:{win[1] % 60:02d}", 1),
+            # 该节点作业对准的列车停靠窗（分钟字符串），验收断言 2 的判定依据
+            "stopWindow": {
+                "arrive": f"{win[0] // 60:02d}:{win[0] % 60:02d}",
+                "depart": f"{win[1] // 60:02d}:{win[1] % 60:02d}",
+                "trainId": win[2],
+            },
+        }
+        if win_out is not None:
+            node_entry["stopWindowOut"] = {
+                "arrive": f"{win_out[0] // 60:02d}:{win_out[0] % 60:02d}",
+                "depart": f"{win_out[1] // 60:02d}:{win_out[1] % 60:02d}",
+                "trainId": win_out[2],
+            }
+            node_entry["outOpStart"] = _add_minutes(f"{win_out[0] // 60:02d}:{win_out[0] % 60:02d}", _DWELL_MIN // 2 or 1)
+            node_entry["outOpEnd"] = _add_minutes(f"{win_out[0] // 60:02d}:{win_out[0] % 60:02d}", _DWELL_MIN)
+            node_entry["slotNoOut"] = slot_out
+            node_entry["doorNoOut"] = slot_out
+        plan.append(node_entry)
     return plan
 
 
@@ -311,9 +386,10 @@ def _build_operation_rows(route: dict, train_plan: list[dict], agv_plan: list[di
     for index, plan in enumerate(agv_plan):
         related = train_plan[min(index, last)] if train_plan else {}
         nxt = train_plan[min(index + 1, last)] if train_plan else related
-        # 上/下车站点 = 该节点服务的列车段实际站点（与前端 simulationEngine.js 同口径；
-        # 此前中转节点两列都填 AGV 所在站，出现"上车=下车"的废话信息）
-        # 终端节点例外：货已到站，没有"上车"。沿用列车段会与「中转换挂」行完全重复。
+        # 装/卸车站点指「货」的装车/卸车，不是 AGV 的上下车——AGV 全程在本站
+        # 站台，不随列车移动，没有"上车"一说（与前端 simulationEngine.js 同口径；
+        # 此前中转节点两列都填 AGV 所在站，出现"装车站=卸车站"的废话信息）
+        # 终端节点例外：货已到站，没有"装车"。沿用列车段会与「换乘接驳」行完全重复。
         is_terminal = index == len(agv_plan) - 1 and len(agv_plan) > 1
         boarding_stop = "—" if is_terminal else (related.get("boardingStation") or route["originStationName"])
         alighting_stop = (
@@ -327,7 +403,7 @@ def _build_operation_rows(route: dict, train_plan: list[dict], agv_plan: list[di
         elif index == len(agv_plan) - 1:
             flight_segment = "终端出站"
         else:
-            flight_segment = f"中转换挂 {index}"
+            flight_segment = f"换乘接驳 {index}"
 
         rows.append(
             {

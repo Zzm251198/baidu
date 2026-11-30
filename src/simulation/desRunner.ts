@@ -84,7 +84,7 @@ export function buildEventTimeline(output: any): SimEvent[] {
         });
     });
 
-    // AGV 作业节点：接货 / 换挂 / 出站交付（时刻来自编排计划的 operationTime）
+    // AGV 作业节点：装车叉入 / 换乘接驳 / 卸车叉出（AGV 全程在站台，货叉穿门洞；时刻来自 operationTime）
     agvPlan.forEach((node: any) => {
         const t = toMinutes(node.operationTime);
         const isOrigin = String(node.role ?? '').includes('起点');
@@ -93,7 +93,7 @@ export function buildEventTimeline(output: any): SimEvent[] {
             time: t,
             clock: node.operationTime,
             kind: isOrigin ? 'pickup' : isDestination ? 'deliver' : 'transfer',
-            title: isOrigin ? '起点接货挂接' : isDestination ? '终点解挂交付' : '中转换挂',
+            title: isOrigin ? '起点车门叉入' : isDestination ? '终点车门叉出' : '换乘接驳（同车不落地）',
             detail: `${node.agvId} @ ${node.station}｜${node.action ?? ''}`,
             agvId: node.agvId,
             station: node.station

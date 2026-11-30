@@ -26,11 +26,11 @@ const fallbackRows: AgvOperationRow[] = [
     },
     {
         orderId: 'DEMO-002',
-        orderType: '中转换挂',
+        orderType: '换乘接驳',
         agvId: 'AGV-DEMO-02',
         flightSegment: '换乘接力',
         bindTrain: '等待规划',
-        boardingStop: '待规划中转',
+        boardingStop: '待规划换乘',
         boardingTime: '--',
         AlightingStop: '待规划下车',
         alightingTime: '--'
@@ -66,7 +66,7 @@ export const AGV: React.FC<{ rows?: AgvOperationRow[] }> = ({ rows }) => {
     const getOrderTypeClass = (type: string) => {
         if (type.includes('始发')) return 'text-emerald-700 bg-emerald-500/10';
         if (type.includes('终端')) return 'text-blue-700 bg-blue-500/10';
-        if (type.includes('中转')) return 'text-amber-700 bg-amber-500/10';
+        if (type.includes('换乘') || type.includes('中转')) return 'text-amber-700 bg-amber-500/10';
         return 'text-emerald-700 bg-emerald-500/10';
     };
 
@@ -79,7 +79,7 @@ export const AGV: React.FC<{ rows?: AgvOperationRow[] }> = ({ rows }) => {
                 </span>
                 <span className="px-2.5 py-1 rounded-full bg-black/5 text-slate-600 border border-black/10">
                     <i className="fa fa-exchange mr-1 text-gray-400"></i>
-                    {displayData.filter((r) => r.orderType.includes('中转')).length} 次中转换挂
+                    {displayData.filter((r) => /换乘|中转/.test(r.orderType)).length} 次换乘接驳
                 </span>
             </div>
 

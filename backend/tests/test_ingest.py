@@ -37,29 +37,40 @@ def test_ingest_waybills_append_only(client):
 
 
 def test_ingest_fleet_scd2_history_preserved(client):
-    """车队数据集：SCD-2 快照——旧行封版、新行为当前、历史全保留。"""
+    """车队数据集：SCD-2 快照——旧行封版、新行为当前、历史全保留。
+
+    日期用"今天"相对推算（昨天/今天/明天），否则测试会随日历漂移：
+    2026-11-30 就因此挂过一次（断言写死 11-27/28 的"当天"语义）。
+    """
+    from datetime import date, timedelta
+
+    today = date.today()
+    yesterday = (today - timedelta(days=1)).isoformat()
+    tomorrow = (today + timedelta(days=1)).isoformat()
+
     snap1 = {"total": 248, "active": 190, "idle": 33, "lowBattery": 20, "charging": 25}
     snap2 = {"total": 252, "active": 200, "idle": 27, "lowBattery": 18, "charging": 25}
+    snap3_future = {"total": 260, "active": 210, "idle": 25, "lowBattery": 15, "charging": 25}
 
     r1 = client.post("/api/ingest/dataset", json={
-        "dataset": "fleet", "businessDate": "2026-11-27", "rows": [snap1]})
+        "dataset": "fleet", "businessDate": yesterday, "rows": [snap1]})
     assert r1.status_code == 201
     r2 = client.post("/api/ingest/dataset", json={
-        "dataset": "fleet", "businessDate": "2026-11-28", "rows": [snap2]})
+        "dataset": "fleet", "businessDate": today.isoformat(), "rows": [snap2]})
     assert r2.status_code == 201
+    # 未来生效的快照不改变"当前"（v_fleet_current 要求 valid_from <= 今天）
+    r3 = client.post("/api/ingest/dataset", json={
+        "dataset": "fleet", "businessDate": tomorrow, "rows": [snap3_future]})
+    assert r3.status_code == 201
 
-    # 语义（2026-11 修正）：未来生效的快照不改变"当前"——
-    # v_fleet_current 要求 valid_from <= 今天，避免提前录入篡改当前值
     fleet = client.get("/api/fleet").json()
-    assert fleet["total"] == 250 and fleet["active"] == 192
+    assert fleet["total"] == 252 and fleet["active"] == 200, "当前 = 今天的快照；明天的不得篡改当前"
 
-    # 历史保留：能看到全部快照，旧版有 valid_to，新版为当前
+    # 历史保留：昨天的旧快照封版在库，未来快照也在库但不是当前
     history = client.get("/api/fleet/history").json()
-    assert len(history) >= 3  # 种子初始快照 + 两次数据集
     sealed = [h for h in history if h["validTo"] != "当前"]
     assert any(h["total"] == 248 and h["active"] == 190 for h in sealed), "旧快照必须还在"
-    current = [h for h in history if h["validTo"] == "当前"]
-    assert current[-1]["total"] == 252
+    assert any(h["total"] == 260 for h in history), "未来快照已入库待生效"
 
 
 def test_ingest_alerts_append(client):

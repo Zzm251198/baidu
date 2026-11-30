@@ -289,8 +289,8 @@ const getOperationSteps = (routeSummary: RouteSummary, transferCount: number) =>
   },
   {
     code: 'T4',
-    title: transferCount > 0 ? '中转换挂' : '终点接驳',
-    detail: transferCount > 0 ? `${transferCount} 次换挂` : '直达接驳'
+    title: transferCount > 0 ? '换乘接驳' : '终点接驳',
+    detail: transferCount > 0 ? `${transferCount} 次接驳（同车不落地）` : '直达接驳'
   },
   {
     code: 'T5',
@@ -518,19 +518,19 @@ export const SimulationInsightPanel: React.FC<SimulationInsightPanelProps> = ({
         <header>
           <div>
             <span>Transfer Handoff Nodes</span>
-            <h4>换乘/换挂节点明细</h4>
+            <h4>换乘接驳节点明细</h4>
           </div>
           <em>{model.transferNodes.length ? `${model.transferNodes.length} 个节点` : '直达路径'}</em>
         </header>
 
         {model.transferNodes.length > 0 ? (
-          <div className="ops-transfer-table" role="table" aria-label="换乘换挂节点明细">
+          <div className="ops-transfer-table" role="table" aria-label="换乘接驳节点明细">
             <div className="ops-transfer-row ops-transfer-head" role="row">
               <span>序号</span>
               <span>换乘站点</span>
               <span>线路切换</span>
               <span>到达</span>
-              <span>换挂耗时</span>
+              <span>接驳耗时</span>
               <span>离开</span>
               <span>负责AGV</span>
               <span>状态</span>
