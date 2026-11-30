@@ -7,25 +7,83 @@
    "source_url": "https://github.com/Zzm251198/baidu",
    "tables": {
     "waybills": {
-     "description": "运单表（业务主数据）——123 站位 × 4 个月 = 492 单，五筛选器联动"
+     "description": "运单表（业务主数据）——123 站位 × 4 个月 = 492 单，五筛选器联动",
+     "hidden": true
     },
     "lines": {
-     "description": "线网表——16 条纯地铁骨干线，431 站次（路径规划拓扑基底）"
+     "description": "线网表——16 条纯地铁骨干线，431 站次（路径规划拓扑基底）",
+     "hidden": true
     },
     "fleet": {
-     "description": "车队快照——248 台在线（186 在运/37 待命/25 充电），单行约束"
+     "description": "车队快照——248 台在线（186 在运/37 待命/25 充电），单行约束",
+     "hidden": true
     },
     "alerts": {
-     "description": "告警事件——动态规则告警实时算（负载≥80%/低电>60%），此处为静态事件"
+     "description": "告警事件——动态规则告警实时算（负载≥80%/低电>60%），此处为静态事件",
+     "hidden": true
     },
     "simulation_runs": {
-     "description": "仿真审计——每次推演全量请求/结果 JSON，可回放可导出"
+     "description": "仿真审计——每次推演全量请求/结果 JSON，可回放可导出",
+     "hidden": true
     },
     "raw_ingest": {
-     "description": "数据集原始终生层——接收的外部数据集原样留存，可重放"
+     "description": "数据集原始终生层——接收的外部数据集原样留存，可重放",
+     "hidden": true
     },
     "fleet_snapshots": {
-     "description": "车队 SCD-2 快照——历史任意时点可回看"
+     "description": "车队 SCD-2 快照——历史任意时点可回看",
+     "hidden": true
+    },
+    "线网表": {
+     "description": "线路与沿线车站（16 线 431 站次）——路径规划拓扑基底",
+     "hidden": true
+    },
+    "运单表": {
+     "description": "运单业务主数据（492 单，含数据集接收时间戳）——五筛选器联动",
+     "hidden": true
+    },
+    "车队当前快照": {
+     "description": "车队当前版本（248 台：186 在运/37 待命/25 充电）",
+     "hidden": true
+    },
+    "告警事件表": {
+     "description": "告警事件——动态规则告警实时算（负载≥80%/低电>60%），此处为静态事件",
+     "hidden": true
+    },
+    "仿真审计表": {
+     "description": "仿真审计——每次推演全量请求/结果 JSON，可回放可导出",
+     "hidden": true
+    },
+    "数据集接收记录": {
+     "description": "数据集接收历史——外部系统推送的批次与来源",
+     "hidden": true
+    },
+    "车队历史快照": {
+     "description": "车队 SCD-2 历史快照——任意时点可回看",
+     "hidden": true
+    },
+    "站点维表": {
+     "description": "站点维表（351 站，含换乘标记）",
+     "hidden": true
+    },
+    "运单修改历史": {
+     "description": "运单修改审计——每次变更的操作与来源",
+     "hidden": true
+    },
+    "station": {
+     "hidden": true
+    },
+    "waybill_history": {
+     "hidden": true
+    },
+    "waybill_transition": {
+     "hidden": true
+    },
+    "simulation_runs_archive": {
+     "hidden": true
+    },
+    "sqlite_sequence": {
+     "hidden": true
     }
    },
    "queries": {
@@ -55,22 +113,25 @@
  ],
  "queries": {
   "演示：运单总数": {
-   "sql": "SELECT COUNT(*) AS 运单总数 FROM waybills WHERE deleted_at IS NULL"
+   "sql": "SELECT COUNT(*) AS 运单总数 FROM \"运单表\""
   },
   "演示：线路货运排行": {
-   "sql": "SELECT line_name AS 线路, COUNT(*) AS 运单数, ROUND(SUM(weight_ton),1) AS 总吨位 FROM waybills WHERE deleted_at IS NULL GROUP BY line_name ORDER BY 总吨位 DESC"
+   "sql": "SELECT 线路 AS 线路, COUNT(*) AS 运单数, ROUND(SUM(重量吨),1) AS 总吨位 FROM \"运单表\" GROUP BY 线路 ORDER BY 总吨位 DESC"
   },
-  "演示：车站发货Top10": {
-   "sql": "SELECT station AS 车站, COUNT(*) AS 运单数, ROUND(SUM(weight_ton),1) AS 总吨位 FROM waybills WHERE deleted_at IS NULL GROUP BY station ORDER BY 总吨位 DESC LIMIT 10"
+  "演示：车站发货 Top10": {
+   "sql": "SELECT 装车站 AS 车站, COUNT(*) AS 运单数, ROUND(SUM(重量吨),1) AS 总吨位 FROM \"运单表\" GROUP BY 装车站 ORDER BY 总吨位 DESC LIMIT 10"
   },
   "演示：品类结构": {
-   "sql": "SELECT category AS 品类, COUNT(*) AS 运单数, ROUND(SUM(weight_ton),1) AS 总吨位 FROM waybills WHERE deleted_at IS NULL GROUP BY category ORDER BY 总吨位 DESC"
+   "sql": "SELECT 品类, COUNT(*) AS 运单数, ROUND(SUM(重量吨),1) AS 总吨位 FROM \"运单表\" GROUP BY 品类 ORDER BY 总吨位 DESC"
   },
-  "演示：仿真利润Top5": {
-   "sql": "SELECT id, created_at AS 时间, origin AS 起点, destination AS 终点, ROUND(profit,2) AS 利润 FROM simulation_runs ORDER BY profit DESC LIMIT 5"
+  "演示：仿真利润 Top5": {
+   "sql": "SELECT 编号, 时间, 起点站 AS 起点, 终点站 AS 终点, 利润元 AS 利润 FROM \"仿真审计表\" ORDER BY 利润元 DESC LIMIT 5"
   },
-  "演示：车队快照历史": {
-   "sql": "SELECT valid_from AS 生效日, valid_to AS 失效日, total AS 总数, active AS 在运, idle AS 待命, charging AS 充电 FROM fleet_snapshots ORDER BY id"
+  "演示：车队快照（当前）": {
+   "sql": "SELECT 在线总数, 在运台数, 待命台数, 充电台数, 低电台数 FROM \"车队当前快照\""
+  },
+  "演示：车队历史快照": {
+   "sql": "SELECT 生效起 AS 生效日, 生效止 AS 失效日, 在线总数 AS 总数, 在运台数 AS 在运, 待命台数 AS 待命, 充电台数 AS 充电 FROM \"车队历史快照\""
   }
  }
 }
