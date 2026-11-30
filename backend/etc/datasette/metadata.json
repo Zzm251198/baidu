@@ -1,0 +1,36 @@
+{
+ "title": "深圳轨道物流 AGV 仿真系统 — 数据库",
+ "description": "backend/data/cargo.db · 纯地铁 16 线建模 · 492 运单 / 16 线网 / 248 台车队 / 仿真审计",
+ "databases": {
+  "cargo": {
+   "source": "深圳轨道物流 AGV 仿真系统",
+   "source_url": "https://github.com/Zzm251198/baidu",
+   "tables": {
+    "waybills": {
+     "description": "运单表（业务主数据）——123 站位 × 4 个月 = 492 单，五筛选器联动"
+    },
+    "lines": {
+     "description": "线网表——16 条纯地铁骨干线，431 站次（路径规划拓扑基底）"
+    },
+    "fleet": {
+     "description": "车队快照——248 台在线（186 在运/37 待命/25 充电），单行约束"
+    },
+    "alerts": {
+     "description": "告警事件——动态规则告警实时算（负载≥80%/低电>60%），此处为静态事件"
+    },
+    "simulation_runs": {
+     "description": "仿真审计——每次推演全量请求/结果 JSON，可回放可导出"
+    },
+    "raw_ingest": {
+     "description": "数据集原始终生层——接收的外部数据集原样留存，可重放"
+    },
+    "fleet_snapshots": {
+     "description": "车队 SCD-2 快照——历史任意时点可回看"
+    }
+   }
+  }
+ },
+ "extra_css_urls": [
+  "/custom.css"
+ ]
+}

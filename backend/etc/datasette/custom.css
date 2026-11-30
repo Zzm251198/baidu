@@ -1,0 +1,13 @@
+/* Datasette 界面优化：浅色专业风（项目 emerald 主色调对齐） */
+body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif !important; background: #F8FAFC !important; }
+h1 { color: #065F46 !important; }
+table { font-size: 13px !important; }
+th { background: #ECFDF5 !important; color: #065F46 !important; border-bottom: 2px solid #A7F3D0 !important; }
+td { font-variant-numeric: tabular-nums; }
+a { color: #059669 !important; }
+a:hover { color: #047857 !important; }
+h2 a, .select-wrapper label, label { color: #334155 !important; }
+input[type="text"], select, textarea { border: 1px solid #CBD5E1 !important; border-radius: 6px !important; padding: 4px 8px !important; }
+button, input[type="submit"] { background: #059669 !important; color: #fff !important; border: none !important; border-radius: 6px !important; padding: 5px 12px !important; cursor: pointer; }
+button:hover, input[type="submit"]:hover { background: #047857 !important; }
+nav ul { background: #ECFDF5 !important; }
