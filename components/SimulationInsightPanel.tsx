@@ -279,13 +279,13 @@ const getOperationSteps = (routeSummary: RouteSummary, transferCount: number) =>
   },
   {
     code: 'T2',
-    title: '牵引进车厢',
-    detail: '站内接驳'
+    title: '车门叉入',
+    detail: '货叉穿门洞装车'
   },
   {
     code: 'T3',
-    title: '车厢内解挂',
-    detail: '车箱分离'
+    title: '车门叉出',
+    detail: '到站卸货（AGV 不进车厢）'
   },
   {
     code: 'T4',
