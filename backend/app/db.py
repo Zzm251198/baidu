@@ -150,6 +150,14 @@ CREATE VIEW v_fleet_current AS
     WHERE valid_from <= date('now','localtime')
       AND (valid_to IS NULL OR valid_to > date('now','localtime'))
     ORDER BY id DESC LIMIT 1;
+DROP VIEW IF EXISTS "车队当前视图";
+CREATE VIEW "车队当前视图" AS
+    SELECT "total" AS 在线总数, "active" AS 在运台数, "idle" AS 待命台数,
+           "low_battery" AS 低电台数, "charging" AS 充电台数
+    FROM fleet_snapshots
+    WHERE valid_from <= date('now','localtime')
+      AND (valid_to IS NULL OR valid_to > date('now','localtime'))
+    ORDER BY id DESC LIMIT 1;
 
 -- 每次仿真落一条，便于复盘与审计（同输入必然同输出）
 CREATE TABLE IF NOT EXISTS simulation_runs (

@@ -82,3 +82,12 @@ def test_force_reseed_works_and_keeps_baseline(tmp_path, monkeypatch):
     with db_module.get_conn() as conn:
         after = conn.execute("SELECT COUNT(*) AS n FROM waybills").fetchone()["n"]
     assert before == after == 494
+
+
+def test_chinese_fleet_view_is_valid(client):
+    """回归：中文视图曾指向不存在的表（no such table），现在必须指向 fleet_snapshots。"""
+    with db.get_conn() as conn:
+        row = conn.execute('SELECT * FROM "车队当前视图"').fetchone()
+    assert row["在线总数"] == 250
+    assert row["在运台数"] == 192
+    assert row["待命台数"] == 33
