@@ -482,7 +482,10 @@ def init_db(force: bool = False) -> None:
         conn.executescript(SCHEMA)
 
         if force:
-            conn.executescript("DELETE FROM lines; DELETE FROM waybills; DELETE FROM alerts; DELETE FROM fleet;")
+            # 顺序必须是"先子后父"：waybills 引用 lines/station，先删 lines 会触发外键失败
+            conn.executescript(
+                "DELETE FROM alerts; DELETE FROM waybills; DELETE FROM fleet; DELETE FROM lines;"
+            )
 
         existing = conn.execute("SELECT COUNT(*) AS n FROM waybills").fetchone()["n"]
         if existing and not force:

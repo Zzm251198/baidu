@@ -66,3 +66,19 @@ def test_fleet_view_uses_local_time():
             "SELECT sql FROM sqlite_master WHERE type='view' AND name='v_fleet_current'"
         ).fetchone()["sql"]
     assert "localtime" in sql, "快照生效判定必须用本地日期，避免 UTC 差一天"
+
+
+def test_force_reseed_works_and_keeps_baseline(tmp_path, monkeypatch):
+    """回归：init_db(force=True) 曾因"先删父表"触发外键失败——必须能正常重灌。"""
+    from app import db as db_module
+
+    monkeypatch.setattr(db_module, "DB_PATH", tmp_path / "reseed.db")
+    db_module.init_db()
+    first = db_module.get_conn_count() if hasattr(db_module, "get_conn_count") else None
+    with db_module.get_conn() as conn:
+        before = conn.execute("SELECT COUNT(*) AS n FROM waybills").fetchone()["n"]
+
+    db_module.init_db(force=True)  # 修复前这里抛 IntegrityError: FOREIGN KEY constraint failed
+    with db_module.get_conn() as conn:
+        after = conn.execute("SELECT COUNT(*) AS n FROM waybills").fetchone()["n"]
+    assert before == after == 494

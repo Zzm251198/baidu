@@ -728,12 +728,15 @@ def cost_estimate(payload: CostRequest) -> CostBreakdown:
 )
 def run_simulation(payload: SimulateRequest) -> dict:
     request_payload = payload.model_dump()
-    # 算法分流：未知算法回落 baseline（schemas 默认值兜底 + 这里再兜一层）
-    engine = ALGORITHMS.get(request_payload.get("algorithm") or "baseline", simulation.simulate)
+    # 算法分流：未知算法回落 baseline（有意容错），但必须把"回退事实"透出给调用方与审计
+    requested = request_payload.get("algorithm") or "baseline"
+    algorithm_fallback = requested not in ALGORITHMS
+    request_payload["algorithmFallback"] = algorithm_fallback
+    engine = ALGORITHMS.get(requested, simulation.simulate)
     result = engine(request_payload["order"], request_payload["route"])
 
     if not result["success"]:
-        return {**result, "runId": None}
+        return {**result, "runId": None, "algorithmFallback": algorithm_fallback}
 
     metrics = result["metrics"]
     summary = result["routeSummary"]
@@ -759,7 +762,7 @@ def run_simulation(payload: SimulateRequest) -> dict:
         )
         run_id = cursor.lastrowid
 
-    return {**result, "runId": run_id}
+    return {**result, "runId": run_id, "algorithmFallback": algorithm_fallback}
 
 
 @app.get("/api/simulations", response_model=list[SimulationRunOut])
@@ -771,6 +774,13 @@ def list_simulations(limit: Annotated[int, Query(ge=1, le=200)] = 20) -> list[Si
                FROM simulation_runs ORDER BY id DESC LIMIT ?""",
             (limit,),
         ).fetchall()
+
+    def _audit_flag(raw: str, key: str) -> bool:
+        """request_json 里的布尔归因（早期记录没有该字段时为 False）。"""
+        try:
+            return bool(json.loads(raw).get(key))
+        except (TypeError, ValueError):
+            return False
 
     def _audit_field(raw: str, key: str, fallback: str) -> str:
         """从 request_json 取审计归因字段；早期记录没有该字段时回落到默认值。"""
@@ -793,6 +803,7 @@ def list_simulations(limit: Annotated[int, Query(ge=1, le=200)] = 20) -> list[Si
             profit=row["profit"],
             algorithm=_audit_field(row["request_json"], "algorithm", "baseline"),
             routeStrategy=_audit_field(row["request_json"], "routeStrategy", "smart"),
+            algorithmFallback=_audit_flag(row["request_json"], "algorithmFallback"),
         )
         for row in rows
     ]

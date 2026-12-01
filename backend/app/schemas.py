@@ -179,6 +179,7 @@ class SimulateRequest(BaseModel):
 
 
 class SimulationRunOut(BaseModel):
+    algorithmFallback: bool = False
     id: int
     createdAt: str
     origin: str
