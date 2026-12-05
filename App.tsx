@@ -7,6 +7,7 @@ import { AutoScrollChart } from './components/AutoScrollChart';
 import { AGV } from './components/agv.tsx';
 import { RightPanel } from './components/RightPanel';
 import { ChartsPanel } from './components/ChartsPanel';
+import { OrderTrackingPanel } from './components/OrderTrackingPanel';
 import { SimulationInsightPanel, type RouteData } from './components/SimulationInsightPanel';
 import { MonteCarloPanel } from './components/MonteCarloPanel';
 import { SimStage } from './components/SimStage';
@@ -59,7 +60,7 @@ import {
 import { buildStationIndex } from './src/data/stationStats';
 import { buildDynamicAlerts } from './src/analysis/dynamicAlerts';
 
-type TabKey = 'monitor' | 'data' | 'simulation';
+type TabKey = 'monitor' | 'data' | 'orders' | 'simulation';
 
 /** 数据未就绪时的稳定空引用，避免每次渲染都新建数组触发下游 memo 重算 */
 const EMPTY_WAYBILLS: Waybill[] = [];
@@ -741,6 +742,9 @@ const App: React.FC = () => {
               <button onClick={() => setActiveTab('data')} className={`px-4 lg:px-6 py-1.5 rounded-md text-sm font-medium transition-all duration-300 flex items-center ${activeTab === 'data' ? 'bg-primary text-white shadow-md' : 'text-gray-400 hover:text-gray-100 hover:bg-black/5'}`}>
                 <i className="fa fa-bar-chart mr-2"></i>货运数据
               </button>
+              <button onClick={() => setActiveTab('orders')} className={`px-4 lg:px-6 py-1.5 rounded-md text-sm font-medium transition-all duration-300 flex items-center ${activeTab === 'orders' ? 'bg-primary text-white shadow-md' : 'text-gray-400 hover:text-gray-100 hover:bg-black/5'}`}>
+                <i className="fa fa-clipboard mr-2"></i>订单追踪
+              </button>
               <button onClick={() => setActiveTab('simulation')} className={`px-4 lg:px-6 py-1.5 rounded-md text-sm font-medium transition-all duration-300 flex items-center ${activeTab === 'simulation' ? 'bg-accent text-white shadow-md' : 'text-gray-400 hover:text-gray-100 hover:bg-black/5'}`}>
                 <i className="fa fa-cogs mr-2"></i>仿真模拟
               </button>
@@ -1002,6 +1006,8 @@ const App: React.FC = () => {
             </div>
           </div>
         )}
+
+        {activeTab === 'orders' && <OrderTrackingPanel />}
 
         {activeTab === 'simulation' && (
           <div className="animate-fade-in simulation-layout flex flex-col h-full min-h-0 p-4 lg:p-6 gap-6 overflow-y-auto custom-scrollbar bg-transparent">

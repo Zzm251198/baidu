@@ -24,10 +24,11 @@
 - 历史留存：`waybill_history`（create/update/delete 全量快照，删除后仍可查 `GET /api/waybills/{no}/history`）；`simulation_runs_archive`（`DELETE /api/simulations` 先归档再删，`GET /api/simulations/archive` 可查）。表由 `db._ensure_history_tables` 幂等创建
 - 数据完整性：`waybills.line_name → lines(name)`、`waybills.station → station(name)` 外键 + CHECK（weight>0、hour 0-23）；`station` 主数据 351 站/67 换乘站由线网生成。写接口（POST/PATCH/ingest）先校验并返回 422；ingest 对非法行计 skipped 并在 note 说明。迁移在 `db._migrate`（幂等，SQLite 不支持 ADD CONSTRAINT 故重建表）
 - 聚合接口：`GET /api/stats/line-load`（线路负载/运力/负载率，**月均口径**）、`GET /api/stats/hourly-trend`（24h×品类货量，含 totalTon + months 对账字段）。口径与前端 `buildLineLoad`/`buildLineRanking` 一致（都按月折算），均排除软删
+- 订单追踪页（2026-12）：顶部第 3 个导航「订单追踪」（`components/OrderTrackingPanel.tsx` + `src/data/orderSource.ts`）。左列表（状态筛选 + 分页 12/页）、右详情（订单信息 + 拆出运单 + 轨迹时间线）。数据：http 走 `/api/orders`、`/api/orders/{no}`、`/api/waybills/{no}/tracks`；mock 走确定性生成（120 单，离线可用）。**轨迹只对最近 4000 单留存**，历史单页面显式提示"按保留策略未留存"——按顺序尝试该单的多张运单，取第一条有轨迹的
 - 参赛版结构（2026-12）：新增 `customers`(50) / `orders`(4000) / `shipment_track`(16000) / `timetable`(64) / `schema_version`；`waybills.order_no` 外键→orders（一单多票）；`month` 增加 GLOB + 1-12 范围 CHECK，`status` 增加枚举 CHECK；复合索引 `(line_name,month)`、`(station,month)`、`(line_name,station,month)`；视图 `v_line_load`、`v_hourly_trend`（与 API 同口径）。接口：`/api/orders`(分页+状态/客户过滤) `/api/orders/{no}` `/api/waybills/{no}/tracks` `/api/timetable` `/api/customers`。**轨迹只给最近 4000 单**（保留策略）
 - 种子规模：`MONTHS` 12 个月 × 123 站 × `WAYBILLS_PER_CELL=8` ≈ 11808 单 + 2 额外 = 11810；重量 2–12 吨（地铁货运真实量级，保证负载率 < 100%）；前端 `mockWaybills.ts` 同源同规模
 - 后端测试：`cd backend; .venv\Scripts\python.exe -m pytest`（108 例，含前后端口径对拍、入库校验、历史留存、软删除、状态机、方言抽象、缺陷回归、分页、聚合、参赛版结构）；CI 见 `.github/workflows/ci.yml`
-- E2E：`npm run test:e2e`（Playwright 22 例，用系统 Chrome `channel: 'chrome'`，未开 3000 时由 webServer 自动拉起）；CI 也有 e2e job（用下载的 Chromium + `--with-deps`）
+- E2E：`npm run test:e2e`（Playwright **24 例**，用系统 Chrome `channel: 'chrome'`，未开 3000 时由 webServer 自动拉起；`e2e/orders.spec.ts` 覆盖订单追踪页）；CI 也有 e2e job（用下载的 Chromium + `--with-deps`）
 - 离线兜底：仿真页线路/站点下拉优先用**数据源线网**（`lineInfos`），地图 SDK 不可用时仍可用（无 AK / 离线 / `file://` / CI）。`e2e/offlineFallback.spec.ts` 用 route 拦截百度验证这条
 - 离线兜底（第二层）：「智能推荐」是异步回调（百度查路），无 AK/离线时回调永远不来 → 8 秒看门狗回退本地均衡策略并 toast（`App.tsx` 的 `smartFallbackTimer`）。以前表现为"点开始仿真没反应"，CI E2E 曾因此红
 - 蒙特卡洛：`src/simulation/monteCarlo.ts`（7 例单测）——同一单跑 N 次，延误 U(0,15) 分、故障率 1%、准点线 80 分；输出准点率/P50/P90/利润 P10~P90 + 5 档直方图。**复用 `simulateOrder` 计费**，口径与单票一致；同 seed 同结果。UI 在 `components/MonteCarloPanel.tsx`（按钮组，别用 select——页面 select 数量被 E2E 断言为 6）
