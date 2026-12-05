@@ -41,7 +41,8 @@ function fail(status = 500) {
 /** 按 path 后缀路由的假后端；未指定的一律返回 500 */
 function routeFetch(table: Record<string, () => Response>) {
   return vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
-    const url = String(input);
+    // 去掉查询串再匹配（/waybills?limit=20000 也要能命中 /waybills）
+    const url = String(input).split('?')[0];
     const key = Object.keys(table).find((path) => url.endsWith(path));
     return Promise.resolve(key ? table[key]() : fail(404));
   });
@@ -138,7 +139,7 @@ describe('httpSource：单接口失败 → 字段级回退', () => {
   it('网络异常（fetch 直接 reject）同样被降级接住，不抛到页面', async () => {
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.endsWith('/waybills')) return Promise.reject(new Error('ECONNREFUSED'));
+      if (String(input).split('?')[0].endsWith('/waybills')) return Promise.reject(new Error('ECONNREFUSED'));
       if (url.endsWith('/lines')) return Promise.resolve(ok(REMOTE_LINES));
       if (url.endsWith('/fleet')) return Promise.resolve(ok(AGV_FLEET));
       return Promise.resolve(ok(ALERTS));

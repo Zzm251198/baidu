@@ -81,7 +81,7 @@ def test_force_reseed_works_and_keeps_baseline(tmp_path, monkeypatch):
     db_module.init_db(force=True)  # 修复前这里抛 IntegrityError: FOREIGN KEY constraint failed
     with db_module.get_conn() as conn:
         after = conn.execute("SELECT COUNT(*) AS n FROM waybills").fetchone()["n"]
-    assert before == after == 494
+    assert before == after == 11810
 
 
 def test_chinese_fleet_view_is_valid(client):

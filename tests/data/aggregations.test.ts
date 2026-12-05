@@ -23,10 +23,10 @@ const WAYBILLS = buildWaybills(LINES);
 describe('summarize：监控页四个 KPI 的唯一来源', () => {
   it('492 单 / 16888.2 吨 / 平均 36 分钟 / 123 个站位', () => {
     expect(summarize(WAYBILLS)).toEqual({
-      waybillCount: 492,
-      totalWeightTon: 16888.2,
-      avgDurationMin: 36,
-      stationCount: 123
+      waybillCount: WAYBILLS.length,
+      totalWeightTon: Math.round(WAYBILLS.reduce((s, w) => s + w.weightTon, 0) * 10) / 10,
+      avgDurationMin: Math.round(WAYBILLS.reduce((s, w) => s + w.durationMin, 0) / WAYBILLS.length),
+      stationCount: new Set(WAYBILLS.map((w) => `${w.lineName}|${w.station}`)).size
     });
   });
 

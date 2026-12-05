@@ -9,7 +9,11 @@ import type { DataFilters, LineInfo, Waybill } from './types';
 
 export type { DataFilters, LineInfo, Waybill };
 
-export const MONTHS = ['2024-03', '2024-02', '2024-01', '2023-12'] as const;
+// 与后端 db.py 的 MONTHS 保持同源（12 个月 × 每格 8 单 ≈ 1.18 万单）
+export const MONTHS = [
+  '2025-12', '2025-11', '2025-10', '2025-09', '2025-08', '2025-07',
+  '2025-06', '2025-05', '2025-04', '2025-03', '2025-02', '2025-01'
+] as const;
 
 export const CATEGORIES = ['电子产品', '生鲜食品', '日用百货', '工业配件', '医疗物资'] as const;
 
@@ -24,8 +28,10 @@ export const CATEGORY_COLORS: Record<string, string> = {
   医疗物资: '#E11D48'
 };
 
-/** 每条线路最多取样的站数，控制数据量（20 线 × 8 站 × 4 月 = 640 条） */
+/** 每条线路最多取样的站数 */
 const STATIONS_PER_LINE = 8;
+/** 每个（线路, 站, 月）的运单数：与后端 WAYBILLS_PER_CELL 一致 */
+const WAYBILLS_PER_CELL = 8;
 
 function hashString(value: string): number {
   let hash = 2166136261;
@@ -57,11 +63,12 @@ export function buildWaybills(lines: LineInfo[]): Waybill[] {
 
     stations.forEach((station, stationIndex) => {
       MONTHS.forEach((month, monthIndex) => {
-        const seed = hashString(`${line.name}|${station}|${month}`);
+        for (let seq = 0; seq < WAYBILLS_PER_CELL; seq += 1) {
+        const seed = hashString(`${line.name}|${station}|${month}|${seq}`);
         const random = createRandom(seed);
 
-        const category = CATEGORIES[(lineIndex + stationIndex + monthIndex) % CATEGORIES.length];
-        const weightTon = Number((8 + random() * 52).toFixed(1));
+        const category = CATEGORIES[(lineIndex + stationIndex + seq) % CATEGORIES.length];
+        const weightTon = Number((2 + random() * 10).toFixed(1));
         const distanceKm = Number((4 + random() * 26).toFixed(1));
         // 平均旅速 28~42 km/h，叠加站停时间
         const avgSpeed = 28 + random() * 14;
@@ -71,10 +78,10 @@ export function buildWaybills(lines: LineInfo[]): Waybill[] {
         const hour = hourPool[Math.floor(random() * hourPool.length)];
 
         waybills.push({
-          id: `${line.name}-${station}-${month}`,
+          id: `${line.name}-${station}-${month}-${seq}`,
           waybillNo: `YD${month.replace('-', '')}${String(lineIndex + 1).padStart(2, '0')}${String(
             stationIndex + 1
-          ).padStart(2, '0')}`,
+          ).padStart(2, '0')}${String(seq + 1).padStart(2, '0')}`,
           lineName: line.name,
           station,
           month,
@@ -85,6 +92,7 @@ export function buildWaybills(lines: LineInfo[]): Waybill[] {
           durationMin,
           hour
         });
+        }
       });
     });
   });

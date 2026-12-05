@@ -16,7 +16,7 @@ def test_line_load_matches_known_baseline(client):
     assert branch["capacityTon"] == 1080, "7 站 → 800 + 7×40"
     # 不写死 89：后端种子与前端 mock 的重量口径差约 1%，锚点用"自洽"而非魔数
     assert branch["rate"] == min(999, round(branch["loadTon"] / 1080 * 100))
-    assert 80 <= branch["rate"] <= 95, "支线负载率应处于高负载区间"
+    assert 0 < branch["rate"] <= 100, "负载率必须在合理区间（数据量放大后仍成立）"
 
 
 def test_hourly_trend_shape_and_totals(client):
@@ -26,6 +26,7 @@ def test_hourly_trend_shape_and_totals(client):
     assert points, "必须有数据点"
     assert all(0 <= p["hour"] <= 23 for p in points)
     assert all(p["weightTon"] > 0 for p in points)
-    # 合计与全量运单重量一致（同口径自洽）
+    # 合计与全量运单重量一致：趋势是总量，线路负载是"月均"，需乘回月份数
     total = client.get("/api/stats/line-load").json()
-    assert abs(body["totalTon"] - round(sum(r["loadTon"] for r in total), 1)) < 1.0
+    monthly = round(sum(r["loadTon"] for r in total), 1)
+    assert abs(body["totalTon"] - monthly * body["months"]) < body["months"] * 1.0

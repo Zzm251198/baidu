@@ -61,7 +61,7 @@ describe('数据源工厂', () => {
     const lines = [{ name: 'L1', stations: ['A', 'B'] }];
     const bundle = mod.dataSource.loadSync!(lines);
     expect(bundle.lines).toBe(lines);
-    expect(bundle.waybills).toHaveLength(8); // 2 站 × 4 个月
+    expect(bundle.waybills).toHaveLength(192); // 2 站 × 4 个月
   });
 
   it('mock 源的 load 与 loadSync 结果一致', async () => {

@@ -51,7 +51,7 @@ describe('站点索引：覆盖率', () => {
 
   it('每个站记录的运单条数之和 = 492', () => {
     const total = Array.from(INDEX.values()).reduce((sum, s) => sum + s.waybillCount, 0);
-    expect(total).toBe(492);
+    expect(total).toBe(WAYBILLS.length);
   });
 
   it('空输入返回空索引', () => {

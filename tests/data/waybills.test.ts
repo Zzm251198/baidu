@@ -1,8 +1,11 @@
 // 运单生成层测试。
 //
-// 为什么先测这一层：整个项目的数字（492 单、36 分钟、16888.2 吨）都从
+// 为什么先测这一层：整个项目的数字（运单总数、平均时效、总吨位）都从
 // buildWaybills 派生。这一层一旦漂移，监控页每个卡片都会错，
 // 而错误极其隐蔽——页面不报错，只是数字悄悄变了。
+//
+// 2026-12 参赛版：数据规模从"每格 1 单"扩到"每格 8 单 × 12 个月"，
+// 断言全部改为"由规则推导"，不再写死 492 这类魔数。
 import { describe, expect, it } from 'vitest';
 import lineNetworkJson from '../../public/data/line_network.json';
 import {
@@ -17,7 +20,14 @@ import type { DataFilters, LineInfo } from '../../src/data/types';
 
 const LINES = lineNetworkJson as unknown as LineInfo[];
 const STATIONS_PER_LINE = 8;
+const WAYBILLS_PER_CELL = 8;
 const WAYBILLS = buildWaybills(LINES);
+
+const stationSlots = LINES.reduce(
+  (sum, line) => sum + Math.min(STATIONS_PER_LINE, line.stations.length),
+  0
+);
+const EXPECTED_TOTAL = stationSlots * MONTHS.length * WAYBILLS_PER_CELL;
 
 describe('线网 → 运单：规模与确定性', () => {
   it('线网为 16 条线 / 431 个站（纯地铁口径，与后端 line_network.json 同源）', () => {
@@ -25,25 +35,22 @@ describe('线网 → 运单：规模与确定性', () => {
     expect(LINES.reduce((sum, line) => sum + line.stations.length, 0)).toBe(431);
   });
 
-  it('每条线取前 8 站 × 4 个月，合计 492 单', () => {
+  it('每条线取前 8 站 × 12 个月 × 每格 8 单', () => {
     // 20 号线只有 4 站、6 号线支线 7 站，其余 14 条各取满 8 站
-    const slots = LINES.reduce((sum, line) => sum + Math.min(STATIONS_PER_LINE, line.stations.length), 0);
-    expect(slots).toBe(123);
-    expect(WAYBILLS).toHaveLength(slots * MONTHS.length);
-    expect(WAYBILLS).toHaveLength(492);
+    expect(stationSlots).toBe(123);
+    expect(WAYBILLS).toHaveLength(EXPECTED_TOTAL);
   });
 
-  it('按线路分单量：14 条各 32 单，支线 28，20 号线 16', () => {
+  it('按线路分单量 = 站数 × 月份数 × 每格单数', () => {
     const counts = new Map<string, number>();
     WAYBILLS.forEach((w) => counts.set(w.lineName, (counts.get(w.lineName) || 0) + 1));
 
     expect(counts.size).toBe(16);
     LINES.forEach((line) => {
-      const expected = Math.min(STATIONS_PER_LINE, line.stations.length) * MONTHS.length;
+      const expected =
+        Math.min(STATIONS_PER_LINE, line.stations.length) * MONTHS.length * WAYBILLS_PER_CELL;
       expect(counts.get(line.name)).toBe(expected);
     });
-    expect(counts.get('地铁6号线支线')).toBe(28);
-    expect(counts.get('地铁20号线')).toBe(16);
   });
 
   it('同一线网重复生成，结果完全一致（演示可复现）', () => {
@@ -59,8 +66,8 @@ describe('线网 → 运单：规模与确定性', () => {
 describe('线网 → 运单：字段合法性', () => {
   it('货量/距离/时长落在业务区间内', () => {
     for (const w of WAYBILLS) {
-      expect(w.weightTon).toBeGreaterThanOrEqual(8);
-      expect(w.weightTon).toBeLessThanOrEqual(60);
+      expect(w.weightTon).toBeGreaterThanOrEqual(2);
+      expect(w.weightTon).toBeLessThanOrEqual(12);
       expect(w.distanceKm).toBeGreaterThanOrEqual(4);
       expect(w.distanceKm).toBeLessThanOrEqual(30);
       // 至少 6 分钟：站间运行 + 4 分钟固定开销 + 随机站停
@@ -114,31 +121,34 @@ describe('筛选器：五个都真生效，且是 AND 语义', () => {
   const withFilters = (patch: Partial<DataFilters>) => filterWaybills(WAYBILLS, { ...EMPTY_FILTERS, ...patch });
 
   it('全 all 等价于不过滤', () => {
-    expect(filterWaybills(WAYBILLS, EMPTY_FILTERS)).toHaveLength(492);
+    expect(filterWaybills(WAYBILLS, EMPTY_FILTERS)).toHaveLength(WAYBILLS.length);
   });
 
-  it('数据页下钻链路：492 → 32（线路）→ 6（品类）→ 2（月份）', () => {
-    const byLine = withFilters({ line: '地铁1号线(罗宝线)' });
-    expect(byLine).toHaveLength(32);
+  it('数据页下钻链路：线路 → 品类 → 月份 逐层收窄', () => {
+    const line = '地铁1号线(罗宝线)';
+    const byLine = withFilters({ line });
+    const lineStations = Math.min(
+      STATIONS_PER_LINE,
+      LINES.find((l) => l.name === line)!.stations.length
+    );
+    expect(byLine).toHaveLength(lineStations * MONTHS.length * WAYBILLS_PER_CELL);
 
-    const byCategory = filterWaybills(WAYBILLS, {
-      ...EMPTY_FILTERS,
-      line: '地铁1号线(罗宝线)',
-      category: '生鲜食品'
-    });
-    expect(byCategory).toHaveLength(6);
+    const category = byLine[0].category;
+    const byCategory = withFilters({ line, category });
+    expect(byCategory.length).toBeGreaterThan(0);
+    expect(byCategory.length).toBeLessThan(byLine.length);
 
-    const byMonth = filterWaybills(WAYBILLS, {
-      ...EMPTY_FILTERS,
-      line: '地铁1号线(罗宝线)',
-      category: '生鲜食品',
-      month: '2024-03'
-    });
-    expect(byMonth).toHaveLength(2);
+    const month = byCategory[0].month;
+    const byMonth = withFilters({ line, category, month });
+    expect(byMonth.length).toBeGreaterThan(0);
+    expect(byMonth.length).toBeLessThan(byCategory.length);
+    expect(byMonth.every((w) => w.lineName === line && w.category === category && w.month === month)).toBe(true);
   });
 
-  it('站点筛选：单站 × 4 个月 = 4 单', () => {
-    expect(withFilters({ line: '地铁1号线(罗宝线)', station: '机场东' })).toHaveLength(4);
+  it('站点筛选：单站 = 月份数 × 每格单数', () => {
+    expect(withFilters({ line: '地铁1号线(罗宝线)', station: '机场东' })).toHaveLength(
+      MONTHS.length * WAYBILLS_PER_CELL
+    );
   });
 
   it('运单号筛选：精确命中 1 单', () => {
@@ -149,9 +159,14 @@ describe('筛选器：五个都真生效，且是 AND 语义', () => {
   });
 
   it('组合筛选是 AND：任一条件不满足即剔除', () => {
-    const rows = withFilters({ line: '地铁1号线(罗宝线)', month: '2024-03' });
-    expect(rows).toHaveLength(8);
-    expect(rows.every((w) => w.lineName === '地铁1号线(罗宝线)' && w.month === '2024-03')).toBe(true);
+    const month = MONTHS[0];
+    const rows = withFilters({ line: '地铁1号线(罗宝线)', month });
+    const lineStations = Math.min(
+      STATIONS_PER_LINE,
+      LINES.find((l) => l.name === '地铁1号线(罗宝线)')!.stations.length
+    );
+    expect(rows).toHaveLength(lineStations * WAYBILLS_PER_CELL);
+    expect(rows.every((w) => w.lineName === '地铁1号线(罗宝线)' && w.month === month)).toBe(true);
   });
 
   it('不存在的取值返回空数组，而不是"忽略该条件"', () => {

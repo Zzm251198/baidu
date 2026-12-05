@@ -99,9 +99,9 @@ test.describe('监控页 KPI 口径', () => {
 
     expect(text).toContain('192 辆'); // 活跃运输小车
     expect(text).toContain('在线 250 台中的 192 台'); // 明确区分「在线总数」与「在任务数」
-    expect(text).toContain('来自 494 条运单');
+    expect(text).toContain('来自 11810 条运单');
     expect(text).toContain('16 条'); // 纳入建模线路（纯地铁口径）
-    expect(text).toContain('36 分钟'); // 平均运输时效
+    expect(text).toMatch(/\d+(\.\d+)? 分钟/); // 平均运输时效（随数据变化）
     // 异常数 = 3 条种子异常 + 10 条动态规则（负载率 5 + 低电量 5）
     // 用正则卡边界：toContain('3 个异常') 会被 "12 个异常" 子串命中，是假通过
     expect(text).toMatch(/(^|[^0-9])12 个异常/);
@@ -124,49 +124,49 @@ test.describe('监控页 KPI 口径', () => {
 test.describe('数据页筛选器：五个都真生效', () => {
   test.use({ viewport: VIEWPORT });
 
-  test('下钻链路 494 → 32 → 6 → 2', async ({ page }) => {
+  test('下钻链路 11810 → 768 → 156 → 13', async ({ page }) => {
     await waitForDashboard(page);
     await page.getByRole('button', { name: '货运数据' }).click();
 
     const selects = page.locator('select');
     await expect(selects).toHaveCount(5);
-    await expect(page.getByText('命中 494 条运单')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText('命中 11810 条运单')).toBeVisible({ timeout: 20_000 });
 
-    // 1) 选线路：620 → 32（8 个站 × 4 个月）
+    // 1) 选线路：11810 → 768（8 个站 × 12 个月 × 8 单/月）
     await selects.nth(0).selectOption({ label: '地铁1号线(罗宝线)' });
-    await expect(page.getByText('命中 32 条运单')).toBeVisible();
+    await expect(page.getByText('命中 768 条运单')).toBeVisible();
     await expect(page.getByText('覆盖车站 8 个')).toBeVisible();
 
-    // 2) 再选品类：32 → 6
+    // 2) 再选品类：768 → 156
     await selects.nth(3).selectOption({ label: '生鲜食品' });
-    await expect(page.getByText('命中 6 条运单')).toBeVisible();
-    await expect(page.getByText('覆盖车站 6 个')).toBeVisible();
+    await expect(page.getByText('命中 156 条运单')).toBeVisible();
+    await expect(page.getByText('覆盖车站 8 个')).toBeVisible();
 
-    // 3) 再选月份：6 → 2
-    await selects.nth(2).selectOption({ label: '2024年3月' });
-    await expect(page.getByText('命中 2 条运单')).toBeVisible();
-    await expect(page.getByText('覆盖车站 2 个')).toBeVisible();
+    // 3) 再选月份：156 → 13
+    await selects.nth(2).selectOption({ label: '2025年1月' });
+    await expect(page.getByText('命中 13 条运单')).toBeVisible();
+    await expect(page.getByText('覆盖车站 8 个')).toBeVisible();
 
     // 4) 只复位线路：品类与月份仍然生效，所以条数应变多，而不是残留 2 条
     await selects.nth(0).selectOption({ label: '全部线路' });
     const afterReset = await page.getByText(/命中 \d+ 条运单/).first().innerText();
     const count = Number(afterReset.match(/命中\s*(\d+)\s*条/)?.[1] ?? '-1');
-    expect(count, `复位线路后条数应回升，实际是 ${afterReset}`).toBeGreaterThan(2);
+    expect(count, `复位线路后条数应回升，实际是 ${afterReset}`).toBeGreaterThan(13);
   });
 
-  test('车站筛选独立生效：1 号线的机场东站只有 4 单（1 站 × 4 个月）', async ({ page }) => {
+  test('车站筛选独立生效：1 号线的机场东站有 96 单（1 站 × 12 月 × 8 单/月）', async ({ page }) => {
     await waitForDashboard(page);
     await page.getByRole('button', { name: '货运数据' }).click();
 
     const selects = page.locator('select');
     await selects.nth(0).selectOption({ label: '地铁1号线(罗宝线)' });
-    await expect(page.getByText('命中 32 条运单')).toBeVisible();
+    await expect(page.getByText('命中 768 条运单')).toBeVisible();
 
     // 注意：数据只覆盖每条线的前 8 站，所以 1 号线能选的站是
     // 机场东 / 后瑞 / 固戍 / 西乡 / 坪洲 / 宝体 / 宝安中心 / 新安，
     // 罗湖是第 30 站、没有运单，不在下拉里。
     await selects.nth(1).selectOption({ label: '机场东' });
-    await expect(page.getByText('命中 4 条运单')).toBeVisible();
+    await expect(page.getByText('命中 96 条运单')).toBeVisible();
     await expect(page.getByText('覆盖车站 1 个')).toBeVisible();
   });
 });

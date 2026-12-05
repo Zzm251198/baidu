@@ -45,7 +45,7 @@ export const httpSource: MissionDataSource = {
 
     const [lines, waybills, fleet, alerts] = await Promise.all([
       getJson<LineInfo[]>('/lines').catch(fallback('/lines', fallbackLines)),
-      getJson<Waybill[]>('/waybills').catch(fallback('/waybills', buildWaybills(fallbackLines))),
+      getJson<Waybill[]>('/waybills?limit=20000').catch(fallback('/waybills', buildWaybills(fallbackLines))),
       getJson<FleetSnapshot>('/fleet').catch(fallback('/fleet', AGV_FLEET)),
       getJson<AlertItem[]>('/alerts').catch(fallback('/alerts', ALERTS))
     ]);

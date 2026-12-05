@@ -65,7 +65,7 @@ AK 申请：[百度地图开放平台控制台](https://lbsyun.baidu.com/apicons
 
 ```bash
 npm run typecheck   # 类型检查
-npm run test        # 前端单元测试（Vitest，248 例，约 3 秒）
+npm run test        # 前端单元测试（Vitest，253 例，约 3 秒）
 npm run test:e2e    # 端到端测试（Playwright，22 例，约 2 分钟；用本机 Chrome，会自动拉起 dev server）
 ```
 
@@ -78,7 +78,7 @@ cd backend
 ```
 
 E2E 覆盖人眼最容易漏的基线：**1920×929 下一屏不出现纵向滚动**、
-**数据页筛选链路 492 → 32（线路）→ 6（品类）→ 2（月份）真的会变**（纯地铁 16 线口径，2026-11 起）、
+**数据页筛选链路 11810 → 768（线路）→ 156（品类）→ 13（月份）真的会变**（纯地铁 16 线口径，2026-12 参赛版）、
 **导出 Excel 真的能下载到合法 xlsx**、**地图 SDK 挂掉时仿真页仍可选线路**。
 
 CI（GitHub Actions）三个 job：类型+单测+打包 / pytest+数据口径自检 / Playwright E2E。

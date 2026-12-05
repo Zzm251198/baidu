@@ -175,7 +175,7 @@ def list_waybills(
     station: Annotated[str | None, Query()] = None,
     month: Annotated[str | None, Query()] = None,
     category: Annotated[str | None, Query()] = None,
-    limit: Annotated[int, Query(ge=1, le=5000)] = 2000,
+    limit: Annotated[int, Query(ge=1, le=20000)] = 2000,
     offset: Annotated[int, Query(ge=0)] = 0,
     response: Response = None,
 ) -> list[WaybillOut]:
@@ -421,9 +421,11 @@ def stats_line_load() -> list[dict]:
     口径与前端 buildLineLoad 一致：负载=该线运单重量和；运力=800+站数×40；负载率=负载/运力。
     """
     with get_conn() as conn:
+        months = conn.execute("SELECT COUNT(DISTINCT month) AS n FROM waybills WHERE deleted_at IS NULL").fetchone()["n"]
         rows = conn.execute(
-            """SELECT line_name, ROUND(SUM(weight_ton), 1) AS load
-               FROM waybills WHERE deleted_at IS NULL GROUP BY line_name"""
+            """SELECT line_name, ROUND(SUM(weight_ton) / :months, 1) AS load
+               FROM waybills WHERE deleted_at IS NULL GROUP BY line_name""",
+            {"months": max(1, months)},
         ).fetchall()
         stations = {
             r["name"]: len(json.loads(r["stations"]))
@@ -461,11 +463,149 @@ def stats_hourly_trend() -> dict:
         {"hour": int(r["hour"]), "category": r["category"], "weightTon": float(r["weight"] or 0)}
         for r in rows
     ]
+    with get_conn() as conn:
+        months = conn.execute(
+            "SELECT COUNT(DISTINCT month) AS n FROM waybills WHERE deleted_at IS NULL"
+        ).fetchone()["n"]
     return {
         "points": points,
         "totalTon": round(sum(p["weightTon"] for p in points), 1),
         "hours": 24,
+        "months": max(1, months),
     }
+
+
+@app.get("/api/customers")
+def list_customers() -> list[dict]:
+    """客户主数据（50 家）：类型、信用等级、月均货量。"""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT customer_id, name, kind, credit_level, monthly_ton FROM customers ORDER BY customer_id"
+        ).fetchall()
+    return [
+        {
+            "customerId": r["customer_id"],
+            "name": r["name"],
+            "kind": r["kind"],
+            "creditLevel": r["credit_level"],
+            "monthlyTon": r["monthly_ton"],
+        }
+        for r in rows
+    ]
+
+
+@app.get("/api/orders")
+def list_orders(
+    limit: Annotated[int, Query(ge=1, le=5000)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    status: Annotated[str | None, Query()] = None,
+    customer_id: Annotated[str | None, Query()] = None,
+    response: Response = None,
+) -> list[dict]:
+    """订单列表（分页 + 状态/客户过滤），响应头 X-Total-Count 给总数。"""
+    where = ["1=1"]
+    params: list = []
+    if status:
+        where.append("o.status = ?")
+        params.append(status)
+    if customer_id:
+        where.append("o.customer_id = ?")
+        params.append(customer_id)
+    clause = " AND ".join(where)
+    sql = (
+        "SELECT o.order_no, o.customer_id, c.name AS customer_name, o.order_time, o.category,"
+        " o.weight_ton, o.piece_count, o.origin_station, o.destination_station, o.status,"
+        " o.business_date"
+        " FROM orders o LEFT JOIN customers c ON c.customer_id = o.customer_id"
+        f" WHERE {clause} ORDER BY o.business_date DESC, o.order_no LIMIT ? OFFSET ?"
+    )
+    with get_conn() as conn:
+        rows = conn.execute(sql, (*params, limit, offset)).fetchall()
+        total = conn.execute(f"SELECT COUNT(*) AS n FROM orders o WHERE {clause}", params).fetchone()["n"]
+    if response is not None:
+        response.headers["X-Total-Count"] = str(total)
+        response.headers["Access-Control-Expose-Headers"] = "X-Total-Count"
+    return [
+        {
+            "orderNo": r["order_no"],
+            "customerId": r["customer_id"],
+            "customerName": r["customer_name"],
+            "orderTime": r["order_time"],
+            "category": r["category"],
+            "weightTon": r["weight_ton"],
+            "pieceCount": r["piece_count"],
+            "originStation": r["origin_station"],
+            "destinationStation": r["destination_station"],
+            "status": r["status"],
+            "businessDate": r["business_date"],
+        }
+        for r in rows
+    ]
+
+
+@app.get("/api/orders/{order_no}")
+def get_order(order_no: str) -> dict:
+    """订单详情：订单本身 + 拆出的运单数 + 最新轨迹节点。"""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT o.*, c.name AS customer_name FROM orders o"
+            " LEFT JOIN customers c ON c.customer_id = o.customer_id WHERE o.order_no = ?",
+            (order_no,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="订单不存在")
+        waybills = conn.execute(
+            "SELECT waybill_no, line_name, station, month, status FROM waybills WHERE order_no = ? ORDER BY waybill_no",
+            (order_no,),
+        ).fetchall()
+    return {
+        "orderNo": row["order_no"],
+        "customerId": row["customer_id"],
+        "customerName": row["customer_name"],
+        "orderTime": row["order_time"],
+        "category": row["category"],
+        "weightTon": row["weight_ton"],
+        "pieceCount": row["piece_count"],
+        "originStation": row["origin_station"],
+        "destinationStation": row["destination_station"],
+        "status": row["status"],
+        "businessDate": row["business_date"],
+        "waybills": [dict(w) for w in waybills],
+    }
+
+
+@app.get("/api/waybills/{waybill_no}/tracks")
+def list_waybill_tracks(waybill_no: str) -> dict:
+    """运单轨迹：取货 → 装车 → 到站 → 交付（只对最近 4000 单留存）。"""
+    with get_conn() as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM waybills WHERE waybill_no = ? AND deleted_at IS NULL", (waybill_no,)
+        ).fetchone()
+        if exists is None:
+            raise HTTPException(status_code=404, detail="运单不存在")
+        rows = conn.execute(
+            "SELECT node, station, occurred_at, vehicle, note FROM shipment_track"
+            " WHERE waybill_no = ? ORDER BY id",
+            (waybill_no,),
+        ).fetchall()
+    return {"waybillNo": waybill_no, "tracks": [dict(r) for r in rows]}
+
+
+@app.get("/api/timetable")
+def list_timetable(line_name: Annotated[str | None, Query()] = None) -> list[dict]:
+    """列车时刻表：16 线 × 2 方向 × 2 时段。"""
+    sql = (
+        "SELECT line_name, direction, period, first_train, last_train, headway_min,"
+        " station_count, run_time_min FROM timetable"
+    )
+    params: list = []
+    if line_name:
+        sql += " WHERE line_name = ?"
+        params.append(line_name)
+    sql += " ORDER BY line_name, direction, period"
+    with get_conn() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
 
 
 @app.get("/api/fleet", response_model=FleetOut)

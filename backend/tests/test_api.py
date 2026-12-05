@@ -18,7 +18,8 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-SEEDED_WAYBILL_COUNT = 494
+SEEDED_WAYBILL_COUNT = 11810
+MAX_LIMIT = 20000
 
 
 # ───────────── 只读接口 ─────────────
@@ -69,7 +70,7 @@ def test_lines(client):
 
 def test_waybills_contract_and_count(client):
     """运单列表：492 条，且字段名必须是前端认的驼峰格式。"""
-    resp = client.get("/api/waybills")
+    resp = client.get("/api/waybills", params={"limit": MAX_LIMIT})
     assert resp.status_code == 200
 
     rows = resp.json()
@@ -85,17 +86,31 @@ def test_waybills_contract_and_count(client):
 
 
 def test_waybills_filters(client):
-    """筛选器链路：492 → 32（线路）→ 6（品类）→ 2（月份）。"""
-    params = {"line": "地铁1号线(罗宝线)"}
-    assert len(client.get("/api/waybills", params=params).json()) == 32
+    """筛选：线路 / +品类 / +月份 三层收窄，逐层递减且与数据自洽。"""
+    limit = {"limit": MAX_LIMIT}
+    all_rows = client.get("/api/waybills", params=limit).json()
+    line = "地铁1号线(罗宝线)"
+    by_line = [r for r in all_rows if r["lineName"] == line]
+    assert by_line, "1 号线必须有运单"
 
-    params["category"] = "生鲜食品"
-    assert len(client.get("/api/waybills", params=params).json()) == 6
+    assert len(client.get("/api/waybills", params={**limit, "line": line}).json()) == len(by_line)
 
-    params["month"] = "2024-03"
-    assert len(client.get("/api/waybills", params=params).json()) == 2
+    category = by_line[0]["category"]
+    by_cat = [r for r in by_line if r["category"] == category]
+    assert (
+        len(client.get("/api/waybills", params={**limit, "line": line, "category": category}).json())
+        == len(by_cat)
+    )
 
-    # 不存在的线路：返回空列表，而不是"忽略条件返回全部"
+    month = by_cat[0]["month"]
+    by_month = [r for r in by_cat if r["month"] == month]
+    resp_month = client.get(
+        "/api/waybills", params={**limit, "line": line, "category": category, "month": month}
+    ).json()
+    assert len(resp_month) == len(by_month)
+    assert 0 < len(by_month) < len(by_cat) < len(by_line)
+
+    # 不存在的线路 → 空列表（不是报错）
     assert client.get("/api/waybills", params={"line": "不存在的线路"}).json() == []
 
 
@@ -283,7 +298,7 @@ def test_waybill_crud(client):
     created = client.post("/api/waybills", json=payload)
     assert created.status_code == 201
     assert created.json()["waybillNo"] == "YD-TEST-9001"
-    assert len(client.get("/api/waybills").json()) == SEEDED_WAYBILL_COUNT + 1
+    assert len(client.get("/api/waybills", params={"limit": MAX_LIMIT}).json()) == SEEDED_WAYBILL_COUNT + 1
 
     # 2) 重复运单号 → 409 冲突
     assert client.post("/api/waybills", json=payload).status_code == 409
@@ -305,7 +320,7 @@ def test_waybill_crud(client):
     assert client.delete("/api/waybills/YD-TEST-9001").status_code == 404
 
     # 7) 收尾：数据回到种子状态
-    assert len(client.get("/api/waybills").json()) == SEEDED_WAYBILL_COUNT
+    assert len(client.get("/api/waybills", params={"limit": MAX_LIMIT}).json()) == SEEDED_WAYBILL_COUNT
 
 
 def test_waybill_create_validation(client):

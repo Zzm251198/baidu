@@ -57,5 +57,5 @@ blob-report
 
 # 数据库备份与临时目录（2026-12）
 backend/data/cargo.db.bak*
-backend/tmp/
+backend/tmp*/
 作业/

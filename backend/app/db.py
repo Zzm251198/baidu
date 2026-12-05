@@ -70,7 +70,12 @@ LINE_DEFINITIONS: list[dict] = [
     },
 ]
 
-MONTHS = ["2024-03", "2024-02", "2024-01", "2023-12"]
+MONTHS = ["2025-12", "2025-11", "2025-10", "2025-09", "2025-08", "2025-07",
+          "2025-06", "2025-05", "2025-04", "2025-03", "2025-02", "2025-01"]
+WAYBILLS_PER_CELL = 8      # 每个（线路,站,月）的运单数 → 123×12×8 ≈ 1.18 万单
+ORDER_COUNT = 4000         # 订单数（一单可拆多票）
+CUSTOMER_COUNT = 50
+TRACK_NODES = 4            # 每条轨迹的节点数（取货/装车/到站/交付）
 CATEGORIES = ["电子产品", "生鲜食品", "日用百货", "工业配件", "医疗物资"]
 HOUR_POOL = [7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 6, 13, 22, 23]
 STATIONS_PER_LINE = 8
@@ -84,19 +89,84 @@ CREATE TABLE IF NOT EXISTS lines (
 CREATE TABLE IF NOT EXISTS waybills (
     id           TEXT PRIMARY KEY,
     waybill_no   TEXT NOT NULL UNIQUE,
+    order_no     TEXT REFERENCES orders(order_no),
     line_name    TEXT NOT NULL,
     station      TEXT NOT NULL,
-    month        TEXT NOT NULL,
+    month        TEXT NOT NULL CHECK (month GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]' AND CAST(substr(month, 6, 2) AS INTEGER) BETWEEN 1 AND 12),
     category     TEXT NOT NULL,
-    weight_ton   REAL NOT NULL,
-    piece_count  INTEGER NOT NULL,
-    distance_km  REAL NOT NULL,
-    duration_min INTEGER NOT NULL,
-    hour         INTEGER NOT NULL
+    weight_ton   REAL NOT NULL CHECK (weight_ton > 0),
+    piece_count  INTEGER NOT NULL CHECK (piece_count >= 0),
+    distance_km  REAL NOT NULL CHECK (distance_km >= 0),
+    duration_min INTEGER NOT NULL CHECK (duration_min >= 0),
+    hour         INTEGER NOT NULL CHECK (hour BETWEEN 0 AND 23)
 );
 CREATE INDEX IF NOT EXISTS idx_waybills_line    ON waybills(line_name);
 CREATE INDEX IF NOT EXISTS idx_waybills_month   ON waybills(month);
 CREATE INDEX IF NOT EXISTS idx_waybills_station ON waybills(station);
+-- 复合/部分索引：覆盖"线路/站点 + 月份"与软删过滤，避免全表扫
+CREATE INDEX IF NOT EXISTS idx_wb_line_month    ON waybills(line_name, month);
+CREATE INDEX IF NOT EXISTS idx_wb_station_month ON waybills(station, month);
+CREATE INDEX IF NOT EXISTS idx_wb_line_station_month ON waybills(line_name, station, month);
+
+-- ── 业务主数据：客户（2026-12 参赛版）──
+CREATE TABLE IF NOT EXISTS customers (
+    customer_id   TEXT PRIMARY KEY,
+    name          TEXT NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('电商','制造','冷链','快递','商超')),
+    credit_level  TEXT NOT NULL CHECK (credit_level IN ('A','B','C')),
+    monthly_ton   REAL NOT NULL CHECK (monthly_ton >= 0)
+);
+
+-- ── 订单（比运单更上游：一单可拆成多张运单）──
+CREATE TABLE IF NOT EXISTS orders (
+    order_no             TEXT PRIMARY KEY,
+    customer_id          TEXT NOT NULL REFERENCES customers(customer_id),
+    order_time           TEXT NOT NULL,
+    category             TEXT NOT NULL,
+    weight_ton           REAL NOT NULL CHECK (weight_ton > 0),
+    piece_count          INTEGER NOT NULL CHECK (piece_count >= 0),
+    origin_station       TEXT NOT NULL REFERENCES station(name),
+    destination_station  TEXT NOT NULL REFERENCES station(name),
+    status               TEXT NOT NULL CHECK (status IN ('pending','allocated','in_transit','delivered','cancelled')),
+    business_date        TEXT NOT NULL CHECK (business_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')
+);
+CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id);
+CREATE INDEX IF NOT EXISTS idx_orders_date     ON orders(business_date);
+CREATE INDEX IF NOT EXISTS idx_orders_status   ON orders(status);
+
+-- ── 运单轨迹（append-only：取货→装车→到站/换乘→交付）──
+CREATE TABLE IF NOT EXISTS shipment_track (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    waybill_no  TEXT NOT NULL,
+    node        TEXT NOT NULL CHECK (node IN ('pickup','load','transfer','arrive','deliver')),
+    station     TEXT NOT NULL REFERENCES station(name),
+    occurred_at TEXT NOT NULL,
+    vehicle     TEXT,
+    note        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_track_waybill ON shipment_track(waybill_no, id);
+CREATE INDEX IF NOT EXISTS idx_track_time    ON shipment_track(occurred_at);
+
+-- ── 列车时刻表（让仿真有"发车依据"，而不是纯参数）──
+CREATE TABLE IF NOT EXISTS timetable (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    line_name      TEXT NOT NULL REFERENCES lines(name),
+    direction      TEXT NOT NULL CHECK (direction IN ('up','down')),
+    period         TEXT NOT NULL CHECK (period IN ('peak','offpeak')),
+    first_train    TEXT NOT NULL,
+    last_train     TEXT NOT NULL,
+    headway_min    INTEGER NOT NULL CHECK (headway_min > 0),
+    station_count  INTEGER NOT NULL CHECK (station_count > 0),
+    run_time_min   INTEGER NOT NULL CHECK (run_time_min > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_timetable_unique ON timetable(line_name, direction, period);
+
+-- ── 迁移版本（替代"探测式迁移"）──
+CREATE TABLE IF NOT EXISTS schema_version (
+    version    TEXT PRIMARY KEY,
+    applied_at TEXT NOT NULL,
+    note       TEXT
+);
 
 CREATE TABLE IF NOT EXISTS alerts (
     id      INTEGER PRIMARY KEY,
@@ -286,42 +356,106 @@ def get_conn() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def _order_no(index: int) -> str:
+    """订单号：确定性、可读、唯一。"""
+    return f"ORD2025{index:05d}"
+
+
+def _build_customers() -> list[tuple]:
+    """50 个客户：类型 + 信用等级 + 月均货量（确定性生成）。"""
+    kinds = ["电商", "制造", "冷链", "快递", "商超"]
+    rows = []
+    for i in range(CUSTOMER_COUNT):
+        rng = random.Random(f"cust|{i}")
+        rows.append(
+            (
+                f"CUST-{i + 1:03d}",
+                f"货运客户{i + 1:02d}号",
+                kinds[i % len(kinds)],
+                "ABC"[i % 3],
+                round(80 + rng.random() * 420, 1),
+            )
+        )
+    return rows
+
+
+def _build_orders(lines: list[dict]) -> list[tuple]:
+    """4000 张订单：客户、时间、品类、起止站、状态（状态分布贴近真实：85% 已交付）。"""
+    all_stations = sorted({s for line in lines for s in line["stations"]})
+    rows: list[tuple] = []
+    for i in range(ORDER_COUNT):
+        rng = random.Random(f"order|{i}")
+        month = MONTHS[i % len(MONTHS)]
+        day = 1 + i % 28
+        hour = HOUR_POOL[i % len(HOUR_POOL)]
+        order_time = f"{month}-{day:02d}T{hour:02d}:00:00"
+        origin = all_stations[(i * 7) % len(all_stations)]
+        dest = all_stations[(i * 13 + 5) % len(all_stations)]
+        if dest == origin:
+            dest = all_stations[(all_stations.index(origin) + 1) % len(all_stations)]
+        bucket = i % 100
+        status = (
+            "delivered" if bucket < 85
+            else "in_transit" if bucket < 93
+            else "allocated" if bucket < 97
+            else "pending" if bucket < 99
+            else "cancelled"
+        )
+        rows.append(
+            (
+                _order_no(i),
+                f"CUST-{i % CUSTOMER_COUNT + 1:03d}",
+                order_time,
+                CATEGORIES[i % len(CATEGORIES)],
+                round(2 + rng.random() * 10, 1),
+                max(1, round((2 + rng.random() * 10) * 1000 / 60)),
+                origin,
+                dest,
+                status,
+                order_time[:10],
+            )
+        )
+    return rows
+
+
 def _build_waybills(lines: list[dict] | None = None) -> list[tuple]:
-    """确定性生成：同一份线网每次得到同一批数据。"""
+    """运单：123 站 × 12 月 × 每格 8 单 ≈ 1.18 万单；按序挂到订单（一单多票）。"""
     rows: list[tuple] = []
     source_lines = lines if lines is not None else load_line_definitions()
+    index = 0
 
     for line_index, line in enumerate(source_lines):
         stations = line["stations"][:STATIONS_PER_LINE]
         for station_index, station in enumerate(stations):
-            for month_index, month in enumerate(MONTHS):
-                rng = random.Random(f"{line['name']}|{station}|{month}")
-                category = CATEGORIES[(line_index + station_index + month_index) % len(CATEGORIES)]
-                weight_ton = round(8 + rng.random() * 52, 1)
-                distance_km = round(4 + rng.random() * 26, 1)
-                avg_speed = 28 + rng.random() * 14
-                duration_min = max(6, round(distance_km / avg_speed * 60 + 4 + rng.random() * 6))
-                hour = HOUR_POOL[int(rng.random() * len(HOUR_POOL))]
-                # 运单号本身唯一，直接当主键；(线路,站,月) 是业务维度，允许一单多票
-                waybill_no = f"YD{month.replace('-', '')}{line_index + 1:02d}{station_index + 1:02d}"
-
-                rows.append(
-                    (
-                        waybill_no,
-                        waybill_no,
-                        line["name"],
-                        station,
-                        month,
-                        category,
-                        weight_ton,
-                        max(1, round(weight_ton * 1000 / 60)),
-                        distance_km,
-                        duration_min,
-                        hour,
+            for month in MONTHS:
+                for seq in range(WAYBILLS_PER_CELL):
+                    rng = random.Random(f"{line['name']}|{station}|{month}|{seq}")
+                    category = CATEGORIES[(line_index + station_index + seq) % len(CATEGORIES)]
+                    weight_ton = round(2 + rng.random() * 10, 1)
+                    distance_km = round(4 + rng.random() * 26, 1)
+                    avg_speed = 28 + rng.random() * 14
+                    duration_min = max(6, round(distance_km / avg_speed * 60 + 4 + rng.random() * 6))
+                    hour = HOUR_POOL[int(rng.random() * len(HOUR_POOL))]
+                    waybill_no = f"YD{month.replace('-', '')}{line_index + 1:02d}{station_index + 1:02d}{seq + 1:02d}"
+                    rows.append(
+                        (
+                            waybill_no,
+                            waybill_no,
+                            _order_no(index % ORDER_COUNT),
+                            line["name"],
+                            station,
+                            month,
+                            category,
+                            weight_ton,
+                            max(1, round(weight_ton * 1000 / 60)),
+                            distance_km,
+                            duration_min,
+                            hour,
+                        )
                     )
-                )
+                    index += 1
 
-    # 额外运单：外部/人工导入的样本也要随种子落库，保证"新装环境 = 现有基线"
+    # 额外运单：外部/人工导入的样本也要随种子落库（无订单归属）
     extra_path = DATA_DIR / "extra_waybills.json"
     if extra_path.exists():
         for item in json.loads(extra_path.read_text(encoding="utf-8")):
@@ -329,6 +463,7 @@ def _build_waybills(lines: list[dict] | None = None) -> list[tuple]:
                 (
                     item["waybillNo"],
                     item["waybillNo"],
+                    None,
                     item["lineName"],
                     item["station"],
                     item["month"],
@@ -340,7 +475,67 @@ def _build_waybills(lines: list[dict] | None = None) -> list[tuple]:
                     item["hour"],
                 )
             )
+    return rows
 
+
+def _build_tracks(waybills: list[tuple], lines: list[dict]) -> list[tuple]:
+    """轨迹：只给最近 4000 张运单存 4 个节点（历史单不存轨迹＝真实的保留策略）。"""
+    from datetime import datetime, timedelta
+
+    next_station: dict[str, str] = {}
+    for line in lines:
+        st = line["stations"]
+        for i, name in enumerate(st[:-1]):
+            next_station.setdefault(name, st[i + 1])
+    try:
+        agv_ids = [a["id"] for a in load_agv_pool_agvs()] or ["AGV-BASE-01"]
+    except Exception:
+        agv_ids = ["AGV-BASE-01"]
+
+    rows: list[tuple] = []
+    for i, wb in enumerate(waybills[:ORDER_COUNT]):
+        _id, waybill_no, _order, _line, station, month, _cat, _w, _p, _d, _dur, hour = wb
+        start = datetime.fromisoformat(f"{month}-{1 + i % 28:02d}T{hour:02d}:00:00")
+        nxt = next_station.get(station, station)
+        nodes = (
+            ("pickup", station, 0, "货主处取货"),
+            ("load", station, 12, "站台装车（货叉穿门洞）"),
+            ("arrive", nxt, 35, "列车到站"),
+            ("deliver", nxt, 70, "交付收货人"),
+        )
+        for node, st, plus, note in nodes:
+            rows.append(
+                (
+                    waybill_no,
+                    node,
+                    st,
+                    (start + timedelta(minutes=plus)).isoformat(timespec="seconds"),
+                    agv_ids[i % len(agv_ids)],
+                    note,
+                )
+            )
+    return rows
+
+
+def _build_timetable(lines: list[dict]) -> list[tuple]:
+    """时刻表：16 线 × 2 方向 × 2 时段（高峰/平峰）。"""
+    rows: list[tuple] = []
+    for line in lines:
+        count = len(line["stations"])
+        for direction in ("up", "down"):
+            for period in ("peak", "offpeak"):
+                rows.append(
+                    (
+                        line["name"],
+                        direction,
+                        period,
+                        "06:30" if period == "peak" else "06:00",
+                        "23:00" if period == "peak" else "23:30",
+                        3 if period == "peak" else 7,
+                        count,
+                        max(8, round(count * 2.4)),
+                    )
+                )
     return rows
 
 
@@ -393,8 +588,36 @@ def _migrate(conn) -> None:
 
     # 3. 站点主数据 + waybills 外键（2026-11：从"自由文本"升级为可校验引用）
     _ensure_station_master(conn)
-    _ensure_waybills_fk(conn)
+    _ensure_waybills_v2(conn)
     _ensure_history_tables(conn)
+    _create_business_views(conn)
+
+
+def _create_business_views(conn) -> None:
+    """业务视图（与 API 同口径）：线路负载、24h 品类趋势。
+
+    单独建函数是因为 waybills 重建表时必须先 DROP 视图，重建后再恢复。
+    """
+    conn.executescript(
+        """
+        DROP VIEW IF EXISTS v_line_load;
+        CREATE VIEW v_line_load AS
+            SELECT line_name,
+                   ROUND(SUM(weight_ton), 1) AS load_ton,
+                   COUNT(*)                  AS waybill_count
+            FROM waybills WHERE deleted_at IS NULL
+            GROUP BY line_name;
+
+        DROP VIEW IF EXISTS v_hourly_trend;
+        CREATE VIEW v_hourly_trend AS
+            SELECT hour,
+                   category,
+                   ROUND(SUM(weight_ton), 1) AS weight_ton,
+                   COUNT(*)                  AS waybill_count
+            FROM waybills WHERE deleted_at IS NULL
+            GROUP BY hour, category;
+        """
+    )
 
 
 def _ensure_history_tables(conn) -> None:
@@ -441,58 +664,85 @@ def _ensure_station_master(conn) -> None:
         )
 
 
-def _ensure_waybills_fk(conn) -> None:
-    """给 waybills 补外键与 CHECK（SQLite 不支持 ADD CONSTRAINT → 重建表，幂等）。
+def _ensure_waybills_v2(conn) -> None:
+    """给 waybills 补 order_no + month/status CHECK（SQLite 不支持 ADD CONSTRAINT → 重建表，幂等）。
 
-    重建前已保证数据干净（线路/站点都在主数据里）；若历史上存在脏行，
-    INSERT 会被外键拒绝，迁移直接失败——这正是我们要的"宁可报错也不带病运行"。
+    判断依据是建表语句本身：已含 order_no 与 GLOB 即视为新结构，直接返回。
+    老库缺列时用常量兜底，保证数据可平移。
     """
-    if conn.execute("PRAGMA foreign_key_list(waybills)").fetchall():
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='waybills'").fetchone()
+    ddl = (row["sql"] or "") if row else ""
+    if "order_no" in ddl and "BETWEEN 1 AND 12" in ddl and "status IN (" in ddl:
         return
 
+    # 视图引用 waybills，会阻塞 RENAME；先删后建（_create_business_views 负责恢复）
+    conn.executescript("DROP VIEW IF EXISTS v_line_load; DROP VIEW IF EXISTS v_hourly_trend;")
+
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(waybills)")}
+    order_expr = "order_no" if "order_no" in cols else "NULL"
+    status_expr = "status" if "status" in cols else "'delivered'"
+    deleted_expr = "deleted_at" if "deleted_at" in cols else "NULL"
+    business_expr = "business_date" if "business_date" in cols else "month || '-01'"
+    ingested_expr = "ingested_at" if "ingested_at" in cols else "NULL"
+
     conn.execute(
-        """CREATE TABLE waybills_fk (
-            id           TEXT PRIMARY KEY,
-            waybill_no   TEXT NOT NULL UNIQUE,
-            line_name    TEXT NOT NULL REFERENCES lines(name),
-            station      TEXT NOT NULL REFERENCES station(name),
-            month        TEXT NOT NULL,
-            category     TEXT NOT NULL,
-            weight_ton   REAL NOT NULL CHECK (weight_ton > 0),
-            piece_count  INTEGER NOT NULL CHECK (piece_count >= 0),
-            distance_km  REAL NOT NULL CHECK (distance_km >= 0),
-            duration_min INTEGER NOT NULL CHECK (duration_min >= 0),
-            hour         INTEGER NOT NULL CHECK (hour BETWEEN 0 AND 23),
+        """CREATE TABLE waybills_v2 (
+            id            TEXT PRIMARY KEY,
+            waybill_no    TEXT NOT NULL UNIQUE,
+            order_no      TEXT REFERENCES orders(order_no),
+            line_name     TEXT NOT NULL REFERENCES lines(name),
+            station       TEXT NOT NULL REFERENCES station(name),
+            month         TEXT NOT NULL CHECK (month GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]' AND CAST(substr(month, 6, 2) AS INTEGER) BETWEEN 1 AND 12),
+            category      TEXT NOT NULL,
+            weight_ton    REAL NOT NULL CHECK (weight_ton > 0),
+            piece_count   INTEGER NOT NULL CHECK (piece_count >= 0),
+            distance_km   REAL NOT NULL CHECK (distance_km >= 0),
+            duration_min  INTEGER NOT NULL CHECK (duration_min >= 0),
+            hour          INTEGER NOT NULL CHECK (hour BETWEEN 0 AND 23),
             business_date TEXT,
             ingested_at   TEXT,
             deleted_at    TEXT,
             status        TEXT NOT NULL DEFAULT 'created'
+                          CHECK (status IN ('created','allocated','in_transit','delivered','cancelled'))
         )"""
     )
     conn.execute(
-        """INSERT INTO waybills_fk
-           (id, waybill_no, line_name, station, month, category, weight_ton, piece_count,
-            distance_km, duration_min, hour, business_date, ingested_at, deleted_at, status)
-           SELECT id, waybill_no, line_name, station, month, category, weight_ton, piece_count,
-                  distance_km, duration_min, hour, business_date, ingested_at, deleted_at, status
-           FROM waybills"""
+        f"""INSERT INTO waybills_v2
+            (id, waybill_no, order_no, line_name, station, month, category, weight_ton, piece_count,
+             distance_km, duration_min, hour, business_date, ingested_at, deleted_at, status)
+            SELECT id, waybill_no, {order_expr}, line_name, station, month, category, weight_ton,
+                   piece_count, distance_km, duration_min, hour, {business_expr}, {ingested_expr},
+                   {deleted_expr}, {status_expr}
+            FROM waybills"""
     )
     conn.execute("DROP TABLE waybills")
-    conn.execute("ALTER TABLE waybills_fk RENAME TO waybills")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_waybills_line ON waybills(line_name)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_waybills_month ON waybills(month)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_waybills_station ON waybills(station)")
+    conn.execute("ALTER TABLE waybills_v2 RENAME TO waybills")
+    for sql in (
+        "CREATE INDEX IF NOT EXISTS idx_waybills_line ON waybills(line_name)",
+        "CREATE INDEX IF NOT EXISTS idx_waybills_month ON waybills(month)",
+        "CREATE INDEX IF NOT EXISTS idx_waybills_station ON waybills(station)",
+        "CREATE INDEX IF NOT EXISTS idx_wb_line_month ON waybills(line_name, month)",
+        "CREATE INDEX IF NOT EXISTS idx_wb_station_month ON waybills(station, month)",
+        "CREATE INDEX IF NOT EXISTS idx_wb_line_station_month ON waybills(line_name, station, month)",
+    ):
+        conn.execute(sql)
 
 
 def init_db(force: bool = False) -> None:
     """建表 + 首次写入种子数据（库已存在则不重复灌）。"""
     with get_conn() as conn:
         conn.executescript(SCHEMA)
+        # 结构先行：老库先升级到当前结构（站点主数据 + waybills 新列/约束），再决定是否重灌
+        _ensure_station_master(conn)
+        _ensure_waybills_v2(conn)
 
         if force:
             # 顺序必须是"先子后父"：waybills 引用 lines/station，先删 lines 会触发外键失败
+            # 先子后父：轨迹/运单/订单/客户/时刻表 → 告警/车队 → 线网
             conn.executescript(
-                "DELETE FROM alerts; DELETE FROM waybills; DELETE FROM fleet; DELETE FROM lines;"
+                "DELETE FROM shipment_track; DELETE FROM waybills; DELETE FROM orders;"
+                " DELETE FROM customers; DELETE FROM timetable;"
+                " DELETE FROM alerts; DELETE FROM fleet; DELETE FROM lines;"
             )
 
         existing = conn.execute("SELECT COUNT(*) AS n FROM waybills").fetchone()["n"]
@@ -506,12 +756,45 @@ def init_db(force: bool = False) -> None:
             "INSERT OR REPLACE INTO lines(name, stations) VALUES (?, ?)",
             [(line["name"], json.dumps(line["stations"], ensure_ascii=False)) for line in lines],
         )
+        # 订单/运单都引用 station(name)：必须先建站点主数据，否则插单时外键找不到目标
+        _ensure_station_master(conn)
+        customers = _build_customers()
+        conn.executemany(
+            """INSERT OR REPLACE INTO customers(customer_id, name, kind, credit_level, monthly_ton)
+               VALUES (?, ?, ?, ?, ?)""",
+            customers,
+        )
+        conn.executemany(
+            """INSERT OR REPLACE INTO orders
+               (order_no, customer_id, order_time, category, weight_ton, piece_count,
+                origin_station, destination_station, status, business_date)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            _build_orders(lines),
+        )
+        waybills = _build_waybills(lines)
         conn.executemany(
             """INSERT OR REPLACE INTO waybills
-               (id, waybill_no, line_name, station, month, category,
+               (id, waybill_no, order_no, line_name, station, month, category,
                 weight_ton, piece_count, distance_km, duration_min, hour)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            _build_waybills(lines),
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            waybills,
+        )
+        conn.executemany(
+            """INSERT OR REPLACE INTO shipment_track
+               (waybill_no, node, station, occurred_at, vehicle, note)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            _build_tracks(waybills, lines),
+        )
+        conn.executemany(
+            """INSERT OR REPLACE INTO timetable
+               (line_name, direction, period, first_train, last_train,
+                headway_min, station_count, run_time_min)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            _build_timetable(lines),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_version(version, applied_at, note) VALUES (?, datetime('now'), ?)",
+            ("2026-12-competition", "参赛版结构：客户/订单/轨迹/时刻表 + 约束与索引"),
         )
         conn.executemany(
             "INSERT OR REPLACE INTO alerts(id, time, type, message, station) VALUES (?, ?, ?, ?, ?)",

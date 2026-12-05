@@ -1,4 +1,4 @@
-﻿# AGENTS.md — 本项目的工作规则入口
+# AGENTS.md — 本项目的工作规则入口
 
 本仓库有一份长期生效的协作规则：**[AI工作实战导师提示词.md](AI工作实战导师提示词.md)**。
 默认按"边工作、边教学、边成长"的模式推进：我既是执行助手，也是导师与排查助手，目标是让你最终能独立完成同类工作。
@@ -15,16 +15,18 @@
 - 深圳轨道物流 AGV 仿真系统：React 19 + Vite 6 + 百度地铁库 + Python/FastAPI/SQLite
 - 分支 `main`（原 `refactor/p0-remediation` 已快进合并，远程同名分支保留作参考）；前端 3000、后端 8000（`VITE_DATA_SOURCE=mock|http`）
 - 远程仓库：`Zzm251198/baidu`（public），push 后自动跑 `.github/workflows/ci.yml`，三个 job 均绿
-- 验证基线（回归对表，2026-11 纯地铁口径）：192 辆 / 16 线 / 494 单 / 36 分钟 / 12 异常（含动态规则告警：负载≥80 前 5 条 + 低电占比>60 共 4 条）；**`/api/alerts` 返回 15 条（12 条异常 = 3 种子 + 9 动态），动态规则已下沉后端（`services/alert_rules.py`），接口与页面同源**；牛湖→公明广场 72 分钟 / 27 站 / 1 换乘 / 收入 603.00 成本 125.10 利润 477.90；1920×929 监控页首屏完整（2026-11 布局重排为纵向流，允许滚动、禁横向溢出），数据页/仿真页仍一屏
+- 验证基线（回归对表，2026-12 参赛版口径）：192 辆 / 16 线 / **11810 单** / 37 分钟 / 12 异常；数据：订单 4000 / 轨迹 16000 / 客户 50 / 时刻表 64 / 总吨位 83174.1（含动态规则告警：负载≥80 前 5 条 + 低电占比>60 共 4 条）；**`/api/alerts` 返回 15 条（12 条异常 = 3 种子 + 9 动态），动态规则已下沉后端（`services/alert_rules.py`），接口与页面同源**；牛湖→公明广场 72 分钟 / 27 站 / 1 换乘 / 收入 603.00 成本 125.10 利润 477.90；1920×929 监控页首屏完整（2026-11 布局重排为纵向流，允许滚动、禁横向溢出），数据页/仿真页仍一屏
 - 环境坑：本机 workspace-write 沙箱不可用（temp 缺失），npm/Python/Chrome 相关命令需 danger-full-access；PowerShell 不要用 `Get-Content | ConvertFrom-Json` 处理中文 UTF-8
-- 测试：`npm run test`（Vitest，248 例）/ `npm run typecheck`（tsc --noEmit）/ `npm run build`；发布用 `npm run release`（详见下方 dist 坑）
+- 测试：`npm run test`（Vitest，253 例）/ `npm run typecheck`（tsc --noEmit）/ `npm run build`；发布用 `npm run release`（详见下方 dist 坑）
 - 数据库后端（P0）：默认 SQLite；设 `DATABASE_URL=postgresql://...` 即走 PG（`db.connect()` 分发）。方言集中在 `app/db_dialect.py`（占位符 `?`→`%s`、`now_sql`/`auto_inc_pk`/`date_now_sql`/`upsert_sql`/`mask_dsn`）；PG 连接与驱动提示在 `app/db_pg.py`（`requirements-pg.txt`）。**PG 的 DDL/迁移/ETL 尚未实现（P1）**，`init_schema` 会显式 NotImplementedError
 - 状态机：`waybills.status`（created→allocated→in_transit→delivered；created/allocated/in_transit→cancelled，终态不可再转）+ `waybill_transition` append-only 流转表。`POST /api/waybills/{no}/transition`（非法流转 409）、`GET /api/waybills/{no}/transitions`。种子历史单初始为 delivered
 - 软删除：`waybills.deleted_at`（列表/详情/健康计数/告警聚合都带 `deleted_at IS NULL`；运单号可复用=复活该行）。删除仍写 `waybill_history`
 - 历史留存：`waybill_history`（create/update/delete 全量快照，删除后仍可查 `GET /api/waybills/{no}/history`）；`simulation_runs_archive`（`DELETE /api/simulations` 先归档再删，`GET /api/simulations/archive` 可查）。表由 `db._ensure_history_tables` 幂等创建
 - 数据完整性：`waybills.line_name → lines(name)`、`waybills.station → station(name)` 外键 + CHECK（weight>0、hour 0-23）；`station` 主数据 351 站/67 换乘站由线网生成。写接口（POST/PATCH/ingest）先校验并返回 422；ingest 对非法行计 skipped 并在 note 说明。迁移在 `db._migrate`（幂等，SQLite 不支持 ADD CONSTRAINT 故重建表）
-- 聚合接口：`GET /api/stats/line-load`（线路负载/运力/负载率）、`GET /api/stats/hourly-trend`（24h×品类货量，含 totalTon 对账字段）。口径与前端一致，均排除软删
-- 后端测试：`cd backend; .venv\Scripts\python.exe -m pytest`（92 例，含前后端口径对拍、入库校验、历史留存、软删除、状态机、方言抽象、缺陷回归、分页、聚合）；CI 见 `.github/workflows/ci.yml`
+- 聚合接口：`GET /api/stats/line-load`（线路负载/运力/负载率，**月均口径**）、`GET /api/stats/hourly-trend`（24h×品类货量，含 totalTon + months 对账字段）。口径与前端 `buildLineLoad`/`buildLineRanking` 一致（都按月折算），均排除软删
+- 参赛版结构（2026-12）：新增 `customers`(50) / `orders`(4000) / `shipment_track`(16000) / `timetable`(64) / `schema_version`；`waybills.order_no` 外键→orders（一单多票）；`month` 增加 GLOB + 1-12 范围 CHECK，`status` 增加枚举 CHECK；复合索引 `(line_name,month)`、`(station,month)`、`(line_name,station,month)`；视图 `v_line_load`、`v_hourly_trend`（与 API 同口径）。接口：`/api/orders`(分页+状态/客户过滤) `/api/orders/{no}` `/api/waybills/{no}/tracks` `/api/timetable` `/api/customers`。**轨迹只给最近 4000 单**（保留策略）
+- 种子规模：`MONTHS` 12 个月 × 123 站 × `WAYBILLS_PER_CELL=8` ≈ 11808 单 + 2 额外 = 11810；重量 2–12 吨（地铁货运真实量级，保证负载率 < 100%）；前端 `mockWaybills.ts` 同源同规模
+- 后端测试：`cd backend; .venv\Scripts\python.exe -m pytest`（108 例，含前后端口径对拍、入库校验、历史留存、软删除、状态机、方言抽象、缺陷回归、分页、聚合、参赛版结构）；CI 见 `.github/workflows/ci.yml`
 - E2E：`npm run test:e2e`（Playwright 22 例，用系统 Chrome `channel: 'chrome'`，未开 3000 时由 webServer 自动拉起）；CI 也有 e2e job（用下载的 Chromium + `--with-deps`）
 - 离线兜底：仿真页线路/站点下拉优先用**数据源线网**（`lineInfos`），地图 SDK 不可用时仍可用（无 AK / 离线 / `file://` / CI）。`e2e/offlineFallback.spec.ts` 用 route 拦截百度验证这条
 - 离线兜底（第二层）：「智能推荐」是异步回调（百度查路），无 AK/离线时回调永远不来 → 8 秒看门狗回退本地均衡策略并 toast（`App.tsx` 的 `smartFallbackTimer`）。以前表现为"点开始仿真没反应"，CI E2E 曾因此红
@@ -56,8 +58,8 @@
 | 2 | `backend/app/db.py` | 种子组装、快照视图 `v_fleet_current` |
 | 3 | `backend/tests/*.py` | `SEEDED_WAYBILL_COUNT`、fleet 250/192/33/22、告警 15/12 |
 | 4 | `tests/**/*.ts` | `fleet.test.ts` 的 250/192/22、`httpSource.test.ts` 回退快照 |
-| 5 | `e2e/*.ts` | `192 辆`、`在线 250 台中的 192 台`、`250 台`、`494 → 32 → 6 → 2`、`12 个异常` |
-| 6 | **`.github/workflows/ci.yml`** | 「数据口径自检」里硬编码的 `assert len(rows) == 494`（最容易漏） |
+| 5 | `e2e/*.ts` | `192 辆`、`在线 250 台中的 192 台`、`250 台`、`11810 → 768 → 156 → 13`、`12 个异常` |
+| 6 | **`.github/workflows/ci.yml`** | 「数据口径自检」里硬编码的 `assert len(rows) == 11810`（最容易漏） |
 
 **改动顺序（一次改完，再跑一遍）**：
 

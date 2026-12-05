@@ -79,6 +79,9 @@ export function buildLineLoad(rows: Waybill[], lines: LineInfo[]): LineLoadPoint
     loadByLine.set(row.lineName, (loadByLine.get(row.lineName) || 0) + row.weightTon);
   });
 
+  // 容量是"每月"口径，分子必须按月折算，否则一年数据叠加会把负载率放大 12 倍
+  const months = new Set(rows.map((row) => row.month)).size || 1;
+
   // 以当前筛选结果里出现过的线路为准；没筛到任何数据时回退到全量线网，避免空图
   const names = loadByLine.size > 0 ? Array.from(loadByLine.keys()) : lines.map((line) => line.name);
 
@@ -86,7 +89,7 @@ export function buildLineLoad(rows: Waybill[], lines: LineInfo[]): LineLoadPoint
 
   return names.map((name) => {
     const capacity = capacityByLine.get(name) || 1000;
-    const load = round(loadByLine.get(name) || 0, 1);
+    const load = round((loadByLine.get(name) || 0) / months, 1);
     return {
       name: uniqueName(shortenLineName(name)),
       capacity,
@@ -179,9 +182,10 @@ export function buildLineRanking(rows: Waybill[], lines: LineInfo[]): LineRankin
     });
   });
 
+  const months = new Set(rows.map((row) => row.month)).size || 1;
   const scored = Array.from(stats.entries()).map(([name, stat]) => {
     const capacity = capacityByLine.get(name) || 1000;
-    const utilization = (stat.weight / capacity) * 100;
+    const utilization = (stat.weight / months / capacity) * 100;
     const avgDuration = stat.duration / stat.count;
     // 装载率 60% + 时效 40%（时效 30 分钟记满分），封顶 100
     const score = round(Math.min(100, utilization * 0.6 + Math.max(0, 100 - avgDuration * 2) * 0.4), 1);
